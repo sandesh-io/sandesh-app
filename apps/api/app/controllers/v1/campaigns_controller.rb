@@ -1,0 +1,142 @@
+module V1
+  class CampaignsController < ApplicationController
+    def index
+      render json: current_workspace.campaigns.order(created_at: :desc).map { |c| serialize(c) }
+    end
+
+    def show
+      campaign = current_workspace.campaigns.find(params[:id])
+      messages = campaign.messages.includes(:contact).order(:created_at)
+      render json: {
+        campaign: serialize(campaign),
+        template: campaign.message_template,
+        messages: messages.map { |m| m.as_json.merge(contact: m.contact.slice(:id, :name, :wa_id)) }
+      }
+    end
+
+    # POST /v1/campaigns/estimate — live audience size + cost preview for the builder.
+    # Non-persisting: lets the wizard show "sends to N people · ~$X" before launch.
+    def estimate
+      draft = build_campaign
+      audience = draft.audience
+      render json: {
+        audience_count: audience.count,
+        sample: audience.limit(5).pluck(:name),
+        estimated_cost_cents: draft.estimate_cost_cents,
+        template_category: draft.message_template&.category
+      }
+    end
+
+    def create
+      campaign = build_campaign
+
+      if campaign.message_template.nil?
+        return render json: { error: "Pick a template." }, status: :unprocessable_entity
+      end
+      if campaign.message_template.status != "approved"
+        return render json: { error: "Message template must be approved by Meta before sending" }, status: :unprocessable_entity
+      end
+      if campaign.audience.none?
+        return render json: { error: "No opted-in contacts match this audience." }, status: :unprocessable_entity
+      end
+      if (missing = missing_variables(campaign)).any?
+        return render json: { error: "Fill in template variable#{'s' if missing.many?} #{missing.join(', ')} — Meta rejects empty parameters." },
+                      status: :unprocessable_entity
+      end
+
+      scheduled = parse_time(params[:scheduled_at])
+      campaign.estimated_cost_cents = campaign.estimate_cost_cents
+      if scheduled&.future?
+        campaign.status = "scheduled"
+        campaign.scheduled_at = scheduled
+        campaign.save!
+      else
+        campaign.save!
+        CampaignDispatchJob.perform_later(campaign.id)
+      end
+      render json: serialize(campaign), status: :created
+    end
+
+    # POST /v1/campaigns/:id/pause — stop sending further messages (already-sent stay).
+    def pause
+      campaign = current_workspace.campaigns.find(params[:id])
+      return conflict("Only a sending campaign can be paused.") unless campaign.status == "sending"
+
+      campaign.update!(status: "paused", paused_at: Time.current)
+      render json: serialize(campaign)
+    end
+
+    # POST /v1/campaigns/:id/resume — re-queue the remaining (unsent) audience.
+    def resume
+      campaign = current_workspace.campaigns.find(params[:id])
+      return conflict("Only a paused campaign can be resumed.") unless campaign.status == "paused"
+
+      campaign.update!(status: "sending", paused_at: nil)
+      already = campaign.messages.pluck(:contact_id).to_set
+      campaign.audience.where.not(id: already).find_each do |contact|
+        CampaignSendJob.perform_later(campaign.id, contact.id)
+      end
+      render json: serialize(campaign)
+    end
+
+    # POST /v1/campaigns/:id/cancel — stop for good (scheduled or sending/paused).
+    def cancel
+      campaign = current_workspace.campaigns.find(params[:id])
+      unless Campaign::ACTIVE_STATUSES.include?(campaign.status)
+        return conflict("Only a scheduled, sending, or paused campaign can be canceled.")
+      end
+
+      campaign.update!(status: "canceled", canceled_at: Time.current)
+      render json: serialize(campaign)
+    end
+
+    # POST /v1/campaigns/:id/duplicate — clone as an editable draft (no counts).
+    def duplicate
+      source = current_workspace.campaigns.find(params[:id])
+      copy = current_workspace.campaigns.create!(
+        message_template: source.message_template,
+        name: "#{source.name} (copy)",
+        audience_tag: source.audience_tag,
+        audience_tags: source.audience_tags,
+        exclude_tags: source.exclude_tags,
+        variable_values: source.variable_values,
+        status: "draft"
+      )
+      render json: serialize(copy), status: :created
+    end
+
+    private
+
+    def build_campaign
+      campaign = current_workspace.campaigns.new(campaign_params)
+      campaign.message_template = current_workspace.message_templates.find_by(id: params[:message_template_id])
+      campaign
+    end
+
+    def campaign_params
+      params.permit(:name, :audience_tag, variable_values: [], audience_tags: [], exclude_tags: [])
+    end
+
+    # {{1}} may be blank (auto-fills the contact's name); the rest must be present.
+    def missing_variables(campaign)
+      count = campaign.message_template&.variable_count.to_i
+      values = Array(campaign.variable_values).map(&:to_s)
+      (1...count).select { |i| values[i].to_s.strip.empty? }.map { |i| "{{#{i + 1}}}" }
+    end
+
+    def parse_time(raw)
+      raw.present? ? Time.zone.parse(raw.to_s) : nil
+    rescue ArgumentError
+      nil
+    end
+
+    def conflict(message)
+      render json: { error: message }, status: :unprocessable_entity
+    end
+
+    def serialize(campaign)
+      campaign.as_json(except: %i[total_count sent_count delivered_count read_count failed_count replied_count])
+              .merge(counts: campaign.counts)
+    end
+  end
+end

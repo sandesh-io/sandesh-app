@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Dev entry: migrate first (pending migrations 500 every request, incl. login),
+# then boot puma. GoodJob runs :async inside the web process in development.
+set -e
+cd "$(dirname "$0")/.."
+bin/rails db:prepare
+exec bin/rails server -p "${PORT:-3451}"

@@ -1,0 +1,41 @@
+Rails.application.routes.draw do
+  get "up" => "rails/health#show", as: :rails_health_check
+
+  namespace :v1 do
+    post "auth/signup", to: "auth#signup"
+    post "auth/login", to: "auth#login"
+    get "auth/me", to: "auth#me"
+
+    resource :summary, only: :show, controller: "summaries"
+    resource :settings, only: %i[show update], controller: "settings"
+    post "connection/verify", to: "connection#verify"
+
+    resources :contacts, only: %i[index create] do
+      collection { post :import }
+      member do
+        patch :opt_in
+        patch :opt_out
+      end
+    end
+    resources :message_templates, only: %i[index create]
+    resources :campaigns, only: %i[index show create] do
+      collection { post :estimate }
+      member do
+        post :pause
+        post :resume
+        post :cancel
+        post :duplicate
+      end
+    end
+    resources :conversations, only: %i[index show] do
+      member do
+        post :reply
+        post :send_template
+      end
+    end
+  end
+
+  # Meta webhook: GET = verify handshake, POST = events (unauthenticated by design)
+  get "webhooks/whatsapp", to: "webhooks/whatsapp#verify"
+  post "webhooks/whatsapp", to: "webhooks/whatsapp#receive"
+end

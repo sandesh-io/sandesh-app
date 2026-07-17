@@ -1,0 +1,89 @@
+require "rails_helper"
+
+RSpec.describe "V1::Campaigns" do
+  let!(:user) { create(:user) }
+  let!(:workspace) { user.workspace }
+  let!(:template) { create(:message_template, workspace:, category: "MARKETING") }
+
+  before do
+    MessageRate.find_or_create_by!(category: "MARKETING", market: "AU", effective_from: Date.new(2026, 1, 1)) { |r| r.price_micros = 61_600 }
+  end
+
+  describe "POST /v1/campaigns/estimate" do
+    it "returns audience size and cost without persisting" do
+      3.times { |i| create(:contact, workspace:, wa_id: "6140000000#{i}", tags: %w[promo]) }
+
+      expect {
+        post "/v1/campaigns/estimate",
+             params: { message_template_id: template.id, audience_tags: %w[promo] },
+             headers: auth_headers(user), as: :json
+      }.not_to change(Campaign, :count)
+
+      body = response.parsed_body
+      expect(body["audience_count"]).to eq(3)
+      expect(body["estimated_cost_cents"]).to be > 0
+      expect(body["sample"].length).to eq(3)
+    end
+  end
+
+  describe "POST /v1/campaigns" do
+    it "dispatches immediately with no schedule" do
+      create(:contact, workspace:, tags: %w[promo])
+      expect {
+        post "/v1/campaigns", params: { name: "Now", message_template_id: template.id, audience_tags: %w[promo], variable_values: ["", "10%"] },
+             headers: auth_headers(user), as: :json
+      }.to have_enqueued_job(CampaignDispatchJob)
+      expect(response.parsed_body["status"]).to eq("draft")
+    end
+
+    it "schedules for the future instead of dispatching" do
+      create(:contact, workspace:, tags: %w[promo])
+      expect {
+        post "/v1/campaigns",
+             params: { name: "Later", message_template_id: template.id, audience_tags: %w[promo], variable_values: ["", "10%"], scheduled_at: 2.hours.from_now.iso8601 },
+             headers: auth_headers(user), as: :json
+      }.not_to have_enqueued_job(CampaignDispatchJob)
+      expect(response.parsed_body["status"]).to eq("scheduled")
+    end
+
+    it "refuses an empty audience" do
+      post "/v1/campaigns", params: { name: "x", message_template_id: template.id, audience_tags: %w[nobody] },
+           headers: auth_headers(user), as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+    end
+  end
+
+  describe "lifecycle actions" do
+    let(:campaign) { create(:campaign, workspace:, message_template: template, status: "sending", total_count: 5, sent_count: 2) }
+
+    it "pauses and resumes, re-queueing only the unsent audience" do
+      sent_to = create(:contact, workspace:, tags: %w[promo])
+      create(:message, workspace:, campaign:, contact: sent_to, direction: "outbound")
+      create(:contact, workspace:, tags: %w[promo]) # unsent
+      campaign.update!(audience_tags: %w[promo])
+
+      post "/v1/campaigns/#{campaign.id}/pause", headers: auth_headers(user)
+      expect(campaign.reload.status).to eq("paused")
+
+      expect {
+        post "/v1/campaigns/#{campaign.id}/resume", headers: auth_headers(user)
+      }.to have_enqueued_job(CampaignSendJob).exactly(1).times # only the unsent contact
+      expect(campaign.reload.status).to eq("sending")
+    end
+
+    it "cancels a sending campaign" do
+      post "/v1/campaigns/#{campaign.id}/cancel", headers: auth_headers(user)
+      expect(campaign.reload.status).to eq("canceled")
+    end
+
+    it "duplicates as a fresh draft" do
+      campaign.update!(name: "Original", audience_tags: %w[promo])
+      expect {
+        post "/v1/campaigns/#{campaign.id}/duplicate", headers: auth_headers(user)
+      }.to change(Campaign, :count).by(1)
+      copy = Campaign.order(:created_at).last
+      expect(copy).to have_attributes(name: "Original (copy)", status: "draft", audience_tags: %w[promo])
+      expect(copy.sent_count).to eq(0)
+    end
+  end
+end

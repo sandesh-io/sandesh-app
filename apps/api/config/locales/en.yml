@@ -1,0 +1,8 @@
+en:
+  activerecord:
+    attributes:
+      contact:
+        wa_id: "WhatsApp number"
+        opt_in_status: "Consent status"
+      message_template:
+        body: "Template body"

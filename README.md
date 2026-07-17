@@ -1,36 +1,38 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Sandesh — सन्देश
 
-## Getting Started
+WhatsApp marketing for AU/UK audiences, on the official rails: **WhatsApp Business Platform (Meta Cloud API)**. No unofficial APIs, no ban roulette — approved templates, opted-in audiences, consent evidence built in (AU Spam Act / UK PECR).
 
-First, run the development server:
+Research: [docs/RESEARCH.md](docs/RESEARCH.md) · Conventions: [CLAUDE.md](CLAUDE.md)
+
+## Stack
+
+| App | Tech | Port |
+|---|---|---|
+| `apps/api` | Rails 8.1 (API-only) · PostgreSQL 16 · GoodJob · RSpec | :3451 |
+| `apps/web` | Next.js 16 · TypeScript · Tailwind v4 | :3450 |
+
+## Run
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+# API — creates/migrates/seeds DB on first boot
+cd apps/api && bin/dev
+
+# Web
+cd apps/web && npm install && npm run dev
+
+# Tests
+cd apps/api && bundle exec rspec
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Mock mode is the default — the full campaign lifecycle (send → delivered → read → reply → STOP opt-out) is simulated through the same code paths as live. For live sends, copy `apps/api/.env.example` → `.env`, fill the Meta credentials, restart.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## What's built
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+- **Domain**: workspaces, contacts (consent ledger fields), templates (Meta category rules enforced), campaigns (opted-in audience only), messages (forward-only status), idempotent webhook events
+- **Pipeline**: `CampaignDispatchJob` → per-contact `CampaignSendJob` (idempotent, consent re-checked) → receipts via Meta webhook or mock simulator — all through GoodJob
+- **Webhook endpoint**: `/webhooks/whatsapp` — verify handshake, SHA-256 dedupe, async processing, STOP handling
+- **Claude Code tooling**: `CLAUDE.md`, skills (`whatsapp-domain`, `dev-stack`, `db-migrations`), subagents (`rails-reviewer`, `spec-writer`, `frontend-builder`, `wa-compliance`), safety + autoformat hooks, `sandesh-review` team workflow
 
-## Learn More
+## Design direction (web)
 
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Swiss-precision × raspberry: Archivo + IBM Plex Mono, blush paper, one raspberry `#BE1E5E` signal color, hairlines over shadows, numbered mono nav. Tokens in `apps/web/src/app/globals.css`.

@@ -1,0 +1,126 @@
+// Types mirror the Rails API's JSON (snake_case, v1 namespace).
+
+export type OptInStatus = "opted_in" | "opted_out" | "unknown";
+
+export interface Contact {
+  id: number;
+  name: string;
+  wa_id: string; // E.164 digits without '+'
+  tags: string[];
+  opt_in_status: OptInStatus;
+  opted_in_at: string | null;
+  opt_in_source: string | null;
+  last_inbound_at: string | null;
+  created_at: string;
+  window_open: boolean;
+}
+
+export type TemplateCategory = "MARKETING" | "UTILITY" | "AUTHENTICATION";
+export type TemplateStatus = "draft" | "pending" | "approved" | "rejected" | "paused";
+
+export interface Template {
+  id: number;
+  name: string;
+  language: string;
+  category: TemplateCategory;
+  status: TemplateStatus;
+  body: string;
+  variables: string[];
+  rejected_reason: string | null;
+  created_at: string;
+}
+
+export type CampaignStatus = "draft" | "scheduled" | "sending" | "paused" | "completed" | "failed" | "canceled";
+
+export interface CampaignCounts {
+  total: number;
+  sent: number;
+  delivered: number;
+  read: number;
+  failed: number;
+  replied: number;
+}
+
+export interface Campaign {
+  id: number;
+  name: string;
+  message_template_id: number;
+  audience_tag: string | null;
+  audience_tags: string[];
+  exclude_tags: string[];
+  variable_values: string[];
+  status: CampaignStatus;
+  scheduled_at: string | null;
+  estimated_cost_cents: number;
+  template_category: string | null;
+  created_at: string;
+  started_at: string | null;
+  completed_at: string | null;
+  counts: CampaignCounts;
+}
+
+export interface CampaignEstimate {
+  audience_count: number;
+  sample: string[];
+  estimated_cost_cents: number;
+  template_category: TemplateCategory | null;
+}
+
+export type MessageStatus = "queued" | "sent" | "delivered" | "read" | "failed";
+
+export interface Message {
+  id: number;
+  wa_message_id: string | null;
+  campaign_id: number | null;
+  contact_id: number;
+  direction: "outbound" | "inbound";
+  body: string;
+  status: MessageStatus;
+  error_message: string | null;
+  automated: boolean;
+  created_at: string;
+}
+
+export interface AutoReplyRule {
+  keywords: string[];
+  reply: string;
+}
+
+export interface Summary {
+  contacts: number;
+  opted_in: number;
+  open_windows: number;
+  campaigns: number;
+  sent: number;
+  delivered: number;
+  read: number;
+  failed: number;
+  replies: number;
+  approved_templates: number;
+  quality_rating: "GREEN" | "YELLOW" | "RED";
+  mode: "mock" | "live";
+  recent_campaigns: Pick<Campaign, "id" | "name" | "status" | "created_at" | "counts">[];
+}
+
+export interface Settings {
+  mode: "mock" | "live";
+  phone_number_id: string;
+  waba_id: string;
+  has_token: boolean;
+  quality_rating: "GREEN" | "YELLOW" | "RED";
+  messaging_tier: string;
+  auto_reply_enabled: boolean;
+  business_profile: string;
+  auto_reply_rules: AutoReplyRule[];
+  ai_configured: boolean;
+}
+
+export interface Conversation {
+  contact_id: number;
+  name: string;
+  wa_id: string;
+  opt_in_status: OptInStatus;
+  window_open: boolean;
+  last_message_at: string | null;
+  last_message: string | null;
+}

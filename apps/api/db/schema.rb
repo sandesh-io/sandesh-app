@@ -1,0 +1,264 @@
+# This file is auto-generated from the current state of the database. Instead
+# of editing this file, please use the migrations feature of Active Record to
+# incrementally modify your database, and then regenerate this schema definition.
+#
+# This file is the source Rails uses to define your schema when running `bin/rails
+# db:schema:load`. When creating a new database, `bin/rails db:schema:load` tends to
+# be faster and is potentially less error prone than running all of your
+# migrations from scratch. Old migrations may fail to apply correctly if those
+# migrations use external dependencies or application code.
+#
+# It's strongly recommended that you check this file into your version control system.
+
+ActiveRecord::Schema[8.1].define(version: 2026_07_17_120000) do
+  # These are extensions that must be enabled in order to support this database
+  enable_extension "pg_catalog.plpgsql"
+
+  create_table "campaigns", force: :cascade do |t|
+    t.string "audience_tag"
+    t.string "audience_tags", default: [], null: false, array: true
+    t.datetime "canceled_at"
+    t.datetime "completed_at"
+    t.datetime "created_at", null: false
+    t.integer "delivered_count", default: 0, null: false
+    t.integer "estimated_cost_cents", default: 0, null: false
+    t.string "exclude_tags", default: [], null: false, array: true
+    t.integer "failed_count", default: 0, null: false
+    t.bigint "message_template_id", null: false
+    t.string "name", null: false
+    t.datetime "paused_at"
+    t.integer "read_count", default: 0, null: false
+    t.integer "replied_count", default: 0, null: false
+    t.datetime "scheduled_at"
+    t.integer "sent_count", default: 0, null: false
+    t.datetime "started_at"
+    t.string "status", default: "draft", null: false
+    t.string "template_category"
+    t.integer "total_count", default: 0, null: false
+    t.datetime "updated_at", null: false
+    t.jsonb "variable_values", default: [], null: false
+    t.bigint "workspace_id", null: false
+    t.index ["message_template_id"], name: "index_campaigns_on_message_template_id"
+    t.index ["workspace_id", "scheduled_at"], name: "index_campaigns_on_workspace_id_and_scheduled_at", where: "(scheduled_at IS NOT NULL)"
+    t.index ["workspace_id"], name: "index_campaigns_on_workspace_id"
+    t.check_constraint "status::text = ANY (ARRAY['draft'::character varying, 'scheduled'::character varying, 'sending'::character varying, 'paused'::character varying, 'completed'::character varying, 'failed'::character varying, 'canceled'::character varying]::text[])", name: "campaigns_status_check"
+  end
+
+  create_table "contacts", force: :cascade do |t|
+    t.datetime "created_at", null: false
+    t.datetime "last_inbound_at"
+    t.string "name", null: false
+    t.string "opt_in_source"
+    t.string "opt_in_status", default: "unknown", null: false
+    t.datetime "opted_in_at"
+    t.string "tags", default: [], null: false, array: true
+    t.datetime "updated_at", null: false
+    t.string "wa_id", null: false
+    t.bigint "workspace_id", null: false
+    t.index ["tags"], name: "index_contacts_on_tags", using: :gin
+    t.index ["workspace_id", "wa_id"], name: "index_contacts_on_workspace_id_and_wa_id", unique: true
+    t.index ["workspace_id"], name: "index_contacts_on_workspace_id"
+    t.check_constraint "opt_in_status::text = ANY (ARRAY['opted_in'::character varying, 'opted_out'::character varying, 'unknown'::character varying]::text[])", name: "contacts_opt_in_check"
+    t.check_constraint "wa_id::text ~ '^[0-9]{8,15}$'::text", name: "contacts_wa_id_format_check"
+  end
+
+  create_table "good_job_batches", id: :uuid, default: -> { "gen_random_uuid()" }, force: :cascade do |t|
+    t.integer "callback_priority"
+    t.text "callback_queue_name"
+    t.datetime "created_at", null: false
+    t.text "description"
+    t.datetime "discarded_at"
+    t.datetime "enqueued_at"
+    t.datetime "finished_at"
+    t.datetime "jobs_finished_at"
+    t.text "on_discard"
+    t.text "on_finish"
+    t.text "on_success"
+    t.jsonb "serialized_properties"
+    t.datetime "updated_at", null: false
+  end
+
+  create_table "good_job_executions", id: :uuid, default: -> { "gen_random_uuid()" }, force: :cascade do |t|
+    t.uuid "active_job_id", null: false
+    t.datetime "created_at", null: false
+    t.interval "duration"
+    t.text "error"
+    t.text "error_backtrace", array: true
+    t.integer "error_event", limit: 2
+    t.datetime "finished_at"
+    t.text "job_class"
+    t.uuid "process_id"
+    t.text "queue_name"
+    t.datetime "scheduled_at"
+    t.jsonb "serialized_params"
+    t.datetime "updated_at", null: false
+    t.index ["active_job_id", "created_at"], name: "index_good_job_executions_on_active_job_id_and_created_at"
+    t.index ["process_id", "created_at"], name: "index_good_job_executions_on_process_id_and_created_at"
+  end
+
+  create_table "good_job_processes", id: :uuid, default: -> { "gen_random_uuid()" }, force: :cascade do |t|
+    t.datetime "created_at", null: false
+    t.integer "lock_type", limit: 2
+    t.jsonb "state"
+    t.datetime "updated_at", null: false
+  end
+
+  create_table "good_job_settings", id: :uuid, default: -> { "gen_random_uuid()" }, force: :cascade do |t|
+    t.datetime "created_at", null: false
+    t.text "key"
+    t.datetime "updated_at", null: false
+    t.jsonb "value"
+    t.index ["key"], name: "index_good_job_settings_on_key", unique: true
+  end
+
+  create_table "good_jobs", id: :uuid, default: -> { "gen_random_uuid()" }, force: :cascade do |t|
+    t.uuid "active_job_id"
+    t.uuid "batch_callback_id"
+    t.uuid "batch_id"
+    t.text "concurrency_key"
+    t.datetime "created_at", null: false
+    t.datetime "cron_at"
+    t.text "cron_key"
+    t.text "error"
+    t.integer "error_event", limit: 2
+    t.integer "executions_count"
+    t.datetime "finished_at"
+    t.boolean "is_discrete"
+    t.text "job_class"
+    t.text "labels", array: true
+    t.integer "lock_type", limit: 2
+    t.datetime "locked_at"
+    t.uuid "locked_by_id"
+    t.datetime "performed_at"
+    t.integer "priority"
+    t.text "queue_name"
+    t.uuid "retried_good_job_id"
+    t.datetime "scheduled_at"
+    t.jsonb "serialized_params"
+    t.datetime "updated_at", null: false
+    t.index ["active_job_id", "created_at"], name: "index_good_jobs_on_active_job_id_and_created_at"
+    t.index ["batch_callback_id"], name: "index_good_jobs_on_batch_callback_id", where: "(batch_callback_id IS NOT NULL)"
+    t.index ["batch_id"], name: "index_good_jobs_on_batch_id", where: "(batch_id IS NOT NULL)"
+    t.index ["concurrency_key", "created_at"], name: "index_good_jobs_on_concurrency_key_and_created_at"
+    t.index ["concurrency_key"], name: "index_good_jobs_on_concurrency_key_when_unfinished", where: "(finished_at IS NULL)"
+    t.index ["created_at"], name: "index_good_jobs_on_created_at"
+    t.index ["cron_key", "created_at"], name: "index_good_jobs_on_cron_key_and_created_at_cond", where: "(cron_key IS NOT NULL)"
+    t.index ["cron_key", "cron_at"], name: "index_good_jobs_on_cron_key_and_cron_at_cond", unique: true, where: "(cron_key IS NOT NULL)"
+    t.index ["finished_at"], name: "index_good_jobs_jobs_on_finished_at_only", where: "(finished_at IS NOT NULL)"
+    t.index ["finished_at"], name: "index_good_jobs_on_discarded", order: :desc, where: "((finished_at IS NOT NULL) AND (error IS NOT NULL))"
+    t.index ["id"], name: "index_good_jobs_on_unfinished_or_errored", where: "((finished_at IS NULL) OR (error IS NOT NULL))"
+    t.index ["job_class"], name: "index_good_jobs_on_job_class"
+    t.index ["labels"], name: "index_good_jobs_on_labels", where: "(labels IS NOT NULL)", using: :gin
+    t.index ["locked_by_id"], name: "index_good_jobs_on_locked_by_id", where: "(locked_by_id IS NOT NULL)"
+    t.index ["priority", "created_at"], name: "index_good_job_jobs_for_candidate_lookup", where: "(finished_at IS NULL)"
+    t.index ["priority", "created_at"], name: "index_good_jobs_jobs_on_priority_created_at_when_unfinished", order: { priority: "DESC NULLS LAST" }, where: "(finished_at IS NULL)"
+    t.index ["priority", "scheduled_at", "id"], name: "index_good_jobs_for_candidate_dequeue_unlocked", where: "((finished_at IS NULL) AND (locked_by_id IS NULL))"
+    t.index ["priority", "scheduled_at", "id"], name: "index_good_jobs_on_priority_scheduled_at_unfinished", where: "(finished_at IS NULL)"
+    t.index ["priority", "scheduled_at"], name: "index_good_jobs_on_priority_scheduled_at_unfinished_unlocked", where: "((finished_at IS NULL) AND (locked_by_id IS NULL))"
+    t.index ["queue_name", "scheduled_at", "id"], name: "index_good_jobs_on_queue_name_priority_scheduled_at_unfinished", where: "(finished_at IS NULL)"
+    t.index ["queue_name", "scheduled_at"], name: "index_good_jobs_on_queue_name_and_scheduled_at", where: "(finished_at IS NULL)"
+    t.index ["queue_name"], name: "index_good_jobs_on_queue_name"
+    t.index ["scheduled_at", "queue_name"], name: "index_good_jobs_on_scheduled_at_and_queue_name"
+    t.index ["scheduled_at"], name: "index_good_jobs_on_scheduled_at", where: "(finished_at IS NULL)"
+  end
+
+  create_table "message_rates", force: :cascade do |t|
+    t.string "category", null: false
+    t.datetime "created_at", null: false
+    t.date "effective_from", default: "2026-01-01", null: false
+    t.string "market", null: false
+    t.integer "price_micros", null: false
+    t.datetime "updated_at", null: false
+    t.index ["category", "market", "effective_from"], name: "idx_message_rates_lookup", unique: true
+    t.check_constraint "category::text = ANY (ARRAY['MARKETING'::character varying, 'UTILITY'::character varying, 'AUTHENTICATION'::character varying]::text[])", name: "message_rates_category_check"
+    t.check_constraint "price_micros >= 0", name: "message_rates_price_check"
+  end
+
+  create_table "message_templates", force: :cascade do |t|
+    t.text "body", null: false
+    t.string "category", null: false
+    t.datetime "created_at", null: false
+    t.string "language", default: "en", null: false
+    t.string "meta_template_id"
+    t.string "name", null: false
+    t.text "rejected_reason"
+    t.string "status", default: "draft", null: false
+    t.datetime "updated_at", null: false
+    t.jsonb "variables", default: [], null: false
+    t.bigint "workspace_id", null: false
+    t.index ["workspace_id", "name", "language"], name: "index_message_templates_on_workspace_id_and_name_and_language", unique: true
+    t.index ["workspace_id"], name: "index_message_templates_on_workspace_id"
+    t.check_constraint "category::text = ANY (ARRAY['MARKETING'::character varying, 'UTILITY'::character varying, 'AUTHENTICATION'::character varying]::text[])", name: "templates_category_check"
+    t.check_constraint "status::text = ANY (ARRAY['draft'::character varying, 'pending'::character varying, 'approved'::character varying, 'rejected'::character varying, 'paused'::character varying]::text[])", name: "templates_status_check"
+  end
+
+  create_table "messages", force: :cascade do |t|
+    t.boolean "automated", default: false, null: false
+    t.text "body", null: false
+    t.bigint "campaign_id"
+    t.bigint "contact_id", null: false
+    t.datetime "created_at", null: false
+    t.string "direction", null: false
+    t.text "error_message"
+    t.string "status", default: "queued", null: false
+    t.datetime "updated_at", null: false
+    t.string "wa_message_id"
+    t.bigint "workspace_id", null: false
+    t.index ["campaign_id", "status"], name: "index_messages_on_campaign_id_and_status"
+    t.index ["campaign_id"], name: "index_messages_on_campaign_id"
+    t.index ["contact_id", "created_at"], name: "index_messages_on_contact_id_and_created_at"
+    t.index ["contact_id"], name: "index_messages_on_contact_id"
+    t.index ["wa_message_id"], name: "index_messages_on_wa_message_id", unique: true, where: "(wa_message_id IS NOT NULL)"
+    t.index ["workspace_id"], name: "index_messages_on_workspace_id"
+    t.check_constraint "direction::text = ANY (ARRAY['outbound'::character varying, 'inbound'::character varying]::text[])", name: "messages_direction_check"
+    t.check_constraint "status::text = ANY (ARRAY['queued'::character varying, 'sent'::character varying, 'delivered'::character varying, 'read'::character varying, 'failed'::character varying]::text[])", name: "messages_status_check"
+  end
+
+  create_table "users", force: :cascade do |t|
+    t.datetime "created_at", null: false
+    t.string "email", null: false
+    t.string "name", null: false
+    t.string "password_digest", null: false
+    t.string "role", default: "member", null: false
+    t.datetime "updated_at", null: false
+    t.bigint "workspace_id", null: false
+    t.index ["email"], name: "index_users_on_email", unique: true
+    t.index ["workspace_id"], name: "index_users_on_workspace_id"
+    t.check_constraint "email::text = lower(email::text)", name: "users_email_lower_check"
+    t.check_constraint "role::text = ANY (ARRAY['owner'::character varying, 'member'::character varying]::text[])", name: "users_role_check"
+  end
+
+  create_table "webhook_events", force: :cascade do |t|
+    t.datetime "created_at", null: false
+    t.string "dedupe_key", null: false
+    t.jsonb "payload", null: false
+    t.datetime "processed_at"
+    t.text "processing_error"
+    t.datetime "updated_at", null: false
+    t.index ["dedupe_key"], name: "index_webhook_events_on_dedupe_key", unique: true
+  end
+
+  create_table "workspaces", force: :cascade do |t|
+    t.boolean "auto_reply_enabled", default: false, null: false
+    t.jsonb "auto_reply_rules", default: [], null: false
+    t.text "business_profile"
+    t.datetime "created_at", null: false
+    t.string "mode", default: "mock", null: false
+    t.string "name", null: false
+    t.string "phone_number_id"
+    t.string "quality_rating", default: "GREEN", null: false
+    t.datetime "updated_at", null: false
+    t.string "waba_id"
+    t.check_constraint "mode::text = ANY (ARRAY['mock'::character varying, 'live'::character varying]::text[])", name: "workspaces_mode_check"
+    t.check_constraint "quality_rating::text = ANY (ARRAY['GREEN'::character varying, 'YELLOW'::character varying, 'RED'::character varying]::text[])", name: "workspaces_quality_check"
+  end
+
+  add_foreign_key "campaigns", "message_templates"
+  add_foreign_key "campaigns", "workspaces"
+  add_foreign_key "contacts", "workspaces"
+  add_foreign_key "message_templates", "workspaces"
+  add_foreign_key "messages", "campaigns"
+  add_foreign_key "messages", "contacts"
+  add_foreign_key "messages", "workspaces"
+  add_foreign_key "users", "workspaces", on_delete: :cascade
+end

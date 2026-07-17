@@ -1,0 +1,30 @@
+module Campaigns
+  # Fans a campaign out to its audience: one CampaignSendJob per contact.
+  # Only dispatches from a launchable state (draft/scheduled), so a paused or
+  # canceled campaign never sends. Idempotent at the campaign level via the
+  # status gate.
+  class Dispatcher
+    LAUNCHABLE = %w[draft scheduled].freeze
+
+    def initialize(campaign)
+      @campaign = campaign
+    end
+
+    def call
+      return unless LAUNCHABLE.include?(@campaign.status)
+
+      audience = @campaign.audience.to_a
+      @campaign.update!(
+        status: "sending", started_at: Time.current, total_count: audience.size,
+        estimated_cost_cents: @campaign.estimate_cost_cents
+      )
+
+      if audience.empty?
+        @campaign.update!(status: "completed", completed_at: Time.current)
+        return
+      end
+
+      audience.each { |contact| CampaignSendJob.perform_later(@campaign.id, contact.id) }
+    end
+  end
+end

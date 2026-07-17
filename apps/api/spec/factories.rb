@@ -1,0 +1,48 @@
+FactoryBot.define do
+  factory :workspace do
+    name { "Sandesh HQ" }
+    mode { "mock" }
+  end
+
+  factory :user do
+    workspace
+    name { Faker::Name.name }
+    sequence(:email) { |n| "user#{n}@example.com" }
+    password { "password1234" }
+    role { "owner" }
+  end
+
+  factory :contact do
+    workspace
+    name { Faker::Name.name }
+    sequence(:wa_id) { |n| "6141000#{format('%04d', n)}" }
+    opt_in_status { "opted_in" }
+    opted_in_at { 1.day.ago }
+    opt_in_source { "website_form" }
+  end
+
+  factory :message_template do
+    workspace
+    sequence(:name) { |n| "offer_#{n}" }
+    language { "en" }
+    category { "MARKETING" }
+    status { "approved" }
+    body { "Hi {{1}}! Our sale is on — {{2}} off. Reply STOP to opt out." }
+    variables { [ "Customer name", "Discount" ] }
+  end
+
+  factory :campaign do
+    workspace
+    message_template { association :message_template, workspace: }
+    name { "Test campaign" }
+    variable_values { [ "", "20%" ] }
+  end
+
+  factory :message do
+    workspace
+    contact { association :contact, workspace: }
+    direction { "outbound" }
+    body { "Hello" }
+    status { "sent" }
+  end
+end
