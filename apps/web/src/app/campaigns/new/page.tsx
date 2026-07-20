@@ -39,6 +39,16 @@ export default function NewCampaignPage() {
       .catch(() => {});
   }, []);
 
+  // Prefill the audience from a saved segment carried over from Contacts (?tags=&exclude=).
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const parse = (key: string) => (params.get(key) ?? "").split(",").map((t) => t.trim()).filter(Boolean);
+    const inc = parse("tags");
+    const exc = parse("exclude");
+    if (inc.length) setIncludeTags(inc);
+    if (exc.length) setExcludeTags(exc);
+  }, []);
+
   const approved = useMemo(() => (templates ?? []).filter((t) => t.status === "approved"), [templates]);
   const template = approved.find((t) => String(t.id) === templateId) ?? null;
 

@@ -22,6 +22,29 @@ export interface ConsentEvent {
   created_at: string;
 }
 
+export interface ContactMessagePreview {
+  id: number;
+  direction: "outbound" | "inbound";
+  body: string;
+  status: string;
+  created_at: string;
+}
+
+export interface ContactDetail extends Contact {
+  consent_events: ConsentEvent[];
+  recent_messages: ContactMessagePreview[];
+}
+
+export interface Segment {
+  id: number;
+  name: string;
+  status: "all" | OptInStatus;
+  window_only: boolean;
+  tags_include: string[];
+  tags_exclude: string[];
+  created_at: string;
+}
+
 export type TemplateCategory = "MARKETING" | "UTILITY" | "AUTHENTICATION";
 export type TemplateStatus = "draft" | "pending" | "approved" | "rejected" | "paused";
 
@@ -197,6 +220,23 @@ export interface PendingInvite {
   invited_by: string | null;
   expires_at: string;
   created_at: string;
+}
+
+export type NotificationKind = "campaign_completed" | "member_joined" | "inbound_message" | "system";
+
+export interface AppNotification {
+  id: number;
+  kind: NotificationKind;
+  title: string;
+  body: string | null;
+  link: string | null;
+  read: boolean;
+  created_at: string;
+}
+
+export interface NotificationsResponse {
+  items: AppNotification[];
+  unread_count: number;
 }
 
 export interface InvitePreview {
