@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_07_17_150000) do
+ActiveRecord::Schema[8.1].define(version: 2026_07_17_180000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -44,6 +44,17 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_17_150000) do
     t.check_constraint "status::text = ANY (ARRAY['draft'::character varying, 'scheduled'::character varying, 'sending'::character varying, 'paused'::character varying, 'completed'::character varying, 'failed'::character varying, 'canceled'::character varying]::text[])", name: "campaigns_status_check"
   end
 
+  create_table "canned_replies", force: :cascade do |t|
+    t.text "body", null: false
+    t.datetime "created_at", null: false
+    t.string "shortcut", null: false
+    t.string "title", null: false
+    t.datetime "updated_at", null: false
+    t.bigint "workspace_id", null: false
+    t.index ["workspace_id", "shortcut"], name: "index_canned_replies_on_workspace_id_and_shortcut", unique: true
+    t.index ["workspace_id"], name: "index_canned_replies_on_workspace_id"
+  end
+
   create_table "contacts", force: :cascade do |t|
     t.datetime "created_at", null: false
     t.datetime "last_inbound_at"
@@ -60,6 +71,36 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_17_150000) do
     t.index ["workspace_id"], name: "index_contacts_on_workspace_id"
     t.check_constraint "opt_in_status::text = ANY (ARRAY['opted_in'::character varying, 'opted_out'::character varying, 'unknown'::character varying]::text[])", name: "contacts_opt_in_check"
     t.check_constraint "wa_id::text ~ '^[0-9]{8,15}$'::text", name: "contacts_wa_id_format_check"
+  end
+
+  create_table "conversation_notes", force: :cascade do |t|
+    t.text "body", null: false
+    t.bigint "conversation_id", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.bigint "user_id", null: false
+    t.index ["conversation_id"], name: "index_conversation_notes_on_conversation_id"
+    t.index ["user_id"], name: "index_conversation_notes_on_user_id"
+  end
+
+  create_table "conversations", force: :cascade do |t|
+    t.datetime "agent_read_at"
+    t.bigint "assigned_user_id"
+    t.bigint "contact_id", null: false
+    t.datetime "created_at", null: false
+    t.datetime "last_agent_at"
+    t.datetime "last_customer_at"
+    t.datetime "resolved_at"
+    t.datetime "snooze_until"
+    t.string "status", default: "open", null: false
+    t.datetime "updated_at", null: false
+    t.bigint "workspace_id", null: false
+    t.index ["assigned_user_id"], name: "index_conversations_on_assigned_user_id"
+    t.index ["contact_id"], name: "index_conversations_on_contact_id"
+    t.index ["workspace_id", "contact_id"], name: "index_conversations_on_workspace_id_and_contact_id", unique: true
+    t.index ["workspace_id", "status"], name: "index_conversations_on_workspace_id_and_status"
+    t.index ["workspace_id"], name: "index_conversations_on_workspace_id"
+    t.check_constraint "status::text = ANY (ARRAY['open'::character varying, 'pending'::character varying, 'snoozed'::character varying, 'resolved'::character varying]::text[])", name: "conversations_status_check"
   end
 
   create_table "good_job_batches", id: :uuid, default: -> { "gen_random_uuid()" }, force: :cascade do |t|
@@ -262,7 +303,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_17_150000) do
 
   add_foreign_key "campaigns", "message_templates"
   add_foreign_key "campaigns", "workspaces"
+  add_foreign_key "canned_replies", "workspaces"
   add_foreign_key "contacts", "workspaces"
+  add_foreign_key "conversation_notes", "conversations"
+  add_foreign_key "conversation_notes", "users"
+  add_foreign_key "conversations", "contacts"
+  add_foreign_key "conversations", "users", column: "assigned_user_id", on_delete: :nullify
+  add_foreign_key "conversations", "workspaces"
   add_foreign_key "message_templates", "workspaces"
   add_foreign_key "messages", "campaigns"
   add_foreign_key "messages", "contacts"

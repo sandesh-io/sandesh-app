@@ -125,7 +125,12 @@ export interface Summary {
   read: number;
   failed: number;
   replies: number;
+  auto_replies: number;
   approved_templates: number;
+  spend_cents: number;
+  inbox: { open: number; unassigned: number; resolved_today: number };
+  needs_attention: { id: number; name: string; snippet: string | null; at: string | null; unread: number }[];
+  daily_activity: { date: string; label: string; count: number }[];
   quality_rating: "GREEN" | "YELLOW" | "RED";
   mode: "mock" | "live";
   recent_campaigns: Pick<Campaign, "id" | "name" | "status" | "created_at" | "counts">[];
@@ -144,12 +149,60 @@ export interface Settings {
   ai_configured: boolean;
 }
 
+export type ConversationStatus = "open" | "pending" | "snoozed" | "resolved";
+
+export interface Assignee {
+  id: number;
+  name: string;
+}
+
 export interface Conversation {
+  id: number;
   contact_id: number;
   name: string;
   wa_id: string;
+  status: ConversationStatus;
+  assigned_user: Assignee | null;
   opt_in_status: OptInStatus;
   window_open: boolean;
+  unread_count: number;
   last_message_at: string | null;
   last_message: string | null;
+  last_direction: "inbound" | "outbound" | null;
+}
+
+export interface ConversationCounts {
+  all: number;
+  mine: number;
+  unassigned: number;
+  open: number;
+  resolved: number;
+}
+
+export interface ContactContext {
+  id: number;
+  name: string;
+  wa_id: string;
+  tags: string[];
+  opt_in_status: OptInStatus;
+  opt_in_source: string | null;
+  opted_in_at: string | null;
+  last_inbound_at: string | null;
+  window_open: boolean;
+  message_count: number;
+  first_seen: string;
+}
+
+export interface ConversationNote {
+  id: number;
+  body: string;
+  created_at: string;
+  author: string;
+}
+
+export interface CannedReply {
+  id: number;
+  shortcut: string;
+  title: string;
+  body: string;
 }

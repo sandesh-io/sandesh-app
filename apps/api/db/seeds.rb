@@ -60,3 +60,23 @@ RATES.each do |market, (mkt, util, auth)|
   end
 end
 puts "Seeded #{MessageRate.count} message rates"
+
+# Canned replies (typed as /shortcut in the composer)
+[
+  ["hours", "Opening hours", "We're open Mon-Sat, 9am-6pm. How can we help, {{name}}?"],
+  ["thanks", "Thank you", "Thank you {{name}}! Let us know if there's anything else we can do."],
+  ["shipping", "Shipping info", "Hi {{name}}, standard delivery is 2-3 business days. Free across Sydney metro!"],
+  ["stock", "Check stock", "Let me check that for you, {{name}} — one moment please."]
+].each do |shortcut, title, body|
+  workspace.canned_replies.find_or_create_by!(shortcut:) { |r| r.title = title; r.body = body }
+end
+
+# Backfill conversations for any contact that already has messages
+workspace.contacts.joins(:messages).distinct.find_each do |contact|
+  convo = workspace.conversations.find_or_create_by!(contact:)
+  convo.update!(
+    last_customer_at: contact.messages.inbound.maximum(:created_at),
+    last_agent_at: contact.messages.outbound.maximum(:created_at)
+  )
+end
+puts "Seeded #{workspace.canned_replies.count} canned replies, #{workspace.conversations.count} conversations"

@@ -37,8 +37,14 @@ Rails.application.routes.draw do
       member do
         post :reply
         post :send_template
+        post :suggest
+        patch :assign
+        patch :status
+        patch :read
       end
+      resources :notes, only: :create, controller: "conversation_notes"
     end
+    resources :canned_replies, only: %i[index create update destroy]
   end
 
   # Meta webhook: GET = verify handshake, POST = events (unauthenticated by design)

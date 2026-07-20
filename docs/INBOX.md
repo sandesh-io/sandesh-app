@@ -1,0 +1,51 @@
+# Shared Team Inbox — Competitive Research & Product Spec
+
+*Sandesh's inbox, designed as the daily-habit / churn-killer surface. Compiled 2026-07-17 from a teardown of Wati, AiSensy, Interakt, Gallabox, Zoko, SleekFlow, Respond.io, Trengo, DoubleTick, charles, Bird, DelightChat, Rasayel + WhatsApp session rules.*
+
+## 1. Why it matters
+
+Automations/broadcasts drive **signup**; the shared inbox drives **retention** — it's the surface a team lives in all day. Build it support-desk-grade (Intercom/Front/Chatwoot quality), not a "WhatsApp viewer." The consensus layout is **3-pane**: conversation list (~25%) | active chat (~50%) | collapsible contact-context panel (~25%).
+
+## 2. Feature matrix — table-stakes vs differentiators
+
+| Area | Table-stakes | Differentiator (premium) |
+|---|---|---|
+| **Layout** | 3-pane, collapsible tabbed right panel | Commerce/CRM-aware context (orders, deal stage) |
+| **List** | Activity sort, unread badge, snippet, filters (Open/Mine/Unassigned/Resolved), search, bulk actions | Saved custom views, folders by team, priority flag |
+| **Assignment** | Manual assign, assign-to-me, round-robin, **collision detection** | Load/rule-based routing, agent fallback, live typing presence |
+| **Lifecycle** | Open→Pending→Resolved, auto-reopen on reply | **Snooze-until**, SLA timers + escalation, disposition tags |
+| **Productivity** | **Canned replies via `/`** (arrow+enter, variables), internal notes, @mentions, labels, template send, receipts | Keyboard shortcuts, voice notes, payment/catalog insert |
+| **24h window** | **Live countdown**, block free-form when closed, one-click template fallback, reopen guidance | "Closing soon" warning, per-category cost hint |
+| **AI (2026)** | **Reply draft/suggest** in composer, conversation summarize | Rewrite/tone/translate, sentiment+auto-tag, **AI agent in the assignment dropdown that hands off to humans** |
+| **Automation** | Bot-active indicator + take-over, away/business-hours | Trigger a flow from a conversation, handoff notes |
+| **Analytics** | First-response/resolution time, agent perf, volume | CSAT, SLA compliance, real-time supervisor board |
+| **Permissions** | Agent vs Admin, chat visibility, notes vs customer-facing, multi-agent on one number, presence | Granular RBAC |
+
+## 3. What Sandesh shipped (2026-07-17)
+
+**Backend (`apps/api`):**
+- **Conversation model** — one per contact, `status` (open/pending/snoozed/resolved), `assigned_user`, `snooze_until`, read-tracking (`agent_read_at` → `unread_count`), `effective_status` (auto-wakes snoozed). Auto-touched from **every message path** via `Message after_create` — inbound sets `last_customer_at` and **reopens** a resolved/snoozed thread; **campaign bulk sends don't spawn a thread** until the customer engages.
+- **Endpoints** — list with filters (all/mine/unassigned/open/resolved) + counts + search; assign (me/user/null); status (resolve/reopen/pending/snooze); read; reply (window-gated); send_template (window-closed re-engage); **AI `suggest`** (drafts via `Ai::Responder`, never auto-sends).
+- **Canned replies** — CRUD, `/shortcut` + `{{name}}` render.
+- **Internal notes** — teammate-only, per conversation, with author.
+- 80 RSpec examples green.
+
+**Frontend (`apps/web`):** full **3-pane inbox** —
+- **Left**: search + `SegmentedTabs` filters with counts + conversation list (avatar, unread badge, status chip, assignee, snippet).
+- **Center**: header with **live 24h window countdown**, assign-to-me, resolve + status menu (pending/snooze 1h/tomorrow); message thread (AUTO badge for bot replies); composer with **`/` canned-reply popup**, **✦ AI copilot** (drafts into the box), read receipts. Window closed → inline **template picker** with variable fill + preview.
+- **Right**: tabbed Details/Notes — contact card (consent, source, message count, first seen, tags) + internal notes list with add.
+
+## 4. Roadmap (premium tier, ROI order)
+
+1. **AI agent in the assignment dropdown** (answers autonomously, hands off to human with context) — the 2026 frontier; `Ai::Responder` already exists.
+2. **AI rewrite/tone/translate** in the composer (big for Nepali/multi-lingual).
+3. **Collision detection + presence** (who's viewing/typing) — kills double-replies.
+4. **SLA timers + escalation** + supervisor real-time board.
+5. **Saved custom views**, keyboard shortcuts, bulk list actions.
+6. **Commerce/CRM context** panel (orders, deal stage) when a data source exists.
+
+## 5. Packaging
+
+Make the **core inbox premium on every tier** (3-pane, filters, assignment, collision detection, canned replies, notes, 24h-window UX, template send) so it becomes a daily habit. Gate: rule/load routing, SLA + escalation, saved views, AI copilot/agent, sentiment/auto-tag, CSAT + advanced analytics, supervisor board, commerce/CRM panels. Consider **unlimited-agent flat pricing** as a sharp differentiator vs Wati/AiSensy per-seat — monetize on AI + automation, not seats (lower friction = stickier).
+
+Sources: full URL list in the research transcript — Wati, AiSensy, Interakt, Gallabox, SleekFlow, Respond.io, Trengo, DoubleTick, Bird, DelightChat, Rasayel, charles docs + WhatsApp session-window + Meta AI-summary documentation.
