@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_07_17_180000) do
+ActiveRecord::Schema[8.1].define(version: 2026_07_17_190000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -53,6 +53,17 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_17_180000) do
     t.bigint "workspace_id", null: false
     t.index ["workspace_id", "shortcut"], name: "index_canned_replies_on_workspace_id_and_shortcut", unique: true
     t.index ["workspace_id"], name: "index_canned_replies_on_workspace_id"
+  end
+
+  create_table "consent_events", force: :cascade do |t|
+    t.bigint "contact_id", null: false
+    t.datetime "created_at", null: false
+    t.string "event", null: false
+    t.string "source"
+    t.bigint "workspace_id", null: false
+    t.index ["contact_id"], name: "index_consent_events_on_contact_id"
+    t.index ["workspace_id"], name: "index_consent_events_on_workspace_id"
+    t.check_constraint "event::text = ANY (ARRAY['opted_in'::character varying, 'opted_out'::character varying]::text[])", name: "consent_events_event_check"
   end
 
   create_table "contacts", force: :cascade do |t|
@@ -304,6 +315,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_17_180000) do
   add_foreign_key "campaigns", "message_templates"
   add_foreign_key "campaigns", "workspaces"
   add_foreign_key "canned_replies", "workspaces"
+  add_foreign_key "consent_events", "contacts"
+  add_foreign_key "consent_events", "workspaces"
   add_foreign_key "contacts", "workspaces"
   add_foreign_key "conversation_notes", "conversations"
   add_foreign_key "conversation_notes", "users"

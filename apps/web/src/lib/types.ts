@@ -15,6 +15,13 @@ export interface Contact {
   window_open: boolean;
 }
 
+export interface ConsentEvent {
+  id: number;
+  event: "opted_in" | "opted_out";
+  source: string | null;
+  created_at: string;
+}
+
 export type TemplateCategory = "MARKETING" | "UTILITY" | "AUTHENTICATION";
 export type TemplateStatus = "draft" | "pending" | "approved" | "rejected" | "paused";
 
