@@ -15,8 +15,47 @@ export interface Contact {
   window_open: boolean;
 }
 
+export interface ConsentEvent {
+  id: number;
+  event: "opted_in" | "opted_out";
+  source: string | null;
+  created_at: string;
+}
+
+export interface ContactMessagePreview {
+  id: number;
+  direction: "outbound" | "inbound";
+  body: string;
+  status: string;
+  created_at: string;
+}
+
+export interface ContactDetail extends Contact {
+  consent_events: ConsentEvent[];
+  recent_messages: ContactMessagePreview[];
+}
+
+export interface Segment {
+  id: number;
+  name: string;
+  status: "all" | OptInStatus;
+  window_only: boolean;
+  tags_include: string[];
+  tags_exclude: string[];
+  created_at: string;
+}
+
 export type TemplateCategory = "MARKETING" | "UTILITY" | "AUTHENTICATION";
 export type TemplateStatus = "draft" | "pending" | "approved" | "rejected" | "paused";
+
+export type HeaderType = "none" | "text" | "image" | "video" | "document";
+
+export interface TemplateButton {
+  type: "quick_reply" | "url" | "phone";
+  text: string;
+  url?: string;
+  phone?: string;
+}
 
 export interface Template {
   id: number;
@@ -24,10 +63,30 @@ export interface Template {
   language: string;
   category: TemplateCategory;
   status: TemplateStatus;
+  header_type: HeaderType;
+  header_text: string | null;
+  footer_text: string | null;
   body: string;
   variables: string[];
+  sample_values: string[];
+  buttons: TemplateButton[];
+  quality_rating: "GREEN" | "YELLOW" | "RED" | "UNKNOWN";
   rejected_reason: string | null;
   created_at: string;
+}
+
+export interface LibraryTemplate {
+  key: string;
+  title: string;
+  use_case: string;
+  category: TemplateCategory;
+  header_type: HeaderType;
+  header_text: string | null;
+  footer_text: string | null;
+  body: string;
+  variables: string[];
+  sample_values: string[];
+  buttons: TemplateButton[];
 }
 
 export type CampaignStatus = "draft" | "scheduled" | "sending" | "paused" | "completed" | "failed" | "canceled";
@@ -96,7 +155,12 @@ export interface Summary {
   read: number;
   failed: number;
   replies: number;
+  auto_replies: number;
   approved_templates: number;
+  spend_cents: number;
+  inbox: { open: number; unassigned: number; resolved_today: number };
+  needs_attention: { id: number; name: string; snippet: string | null; at: string | null; unread: number }[];
+  daily_activity: { date: string; label: string; count: number }[];
   quality_rating: "GREEN" | "YELLOW" | "RED";
   mode: "mock" | "live";
   recent_campaigns: Pick<Campaign, "id" | "name" | "status" | "created_at" | "counts">[];
@@ -115,12 +179,122 @@ export interface Settings {
   ai_configured: boolean;
 }
 
+export type ConversationStatus = "open" | "pending" | "snoozed" | "resolved";
+
+export interface Assignee {
+  id: number;
+  name: string;
+}
+
+export type UserRole = "owner" | "member";
+
+export interface Account {
+  id: number;
+  name: string;
+  email: string;
+  role: UserRole;
+}
+
+export interface WorkspaceInfo {
+  id: number;
+  name: string;
+  mode: "mock" | "live";
+  created_at: string;
+  member_count: number;
+}
+
+export interface TeamMember {
+  id: number;
+  name: string;
+  email: string;
+  role: UserRole;
+  is_you: boolean;
+  joined_at: string;
+}
+
+export interface PendingInvite {
+  id: number;
+  email: string;
+  role: UserRole;
+  token: string;
+  invited_by: string | null;
+  expires_at: string;
+  created_at: string;
+}
+
+export type NotificationKind = "campaign_completed" | "member_joined" | "inbound_message" | "system";
+
+export interface AppNotification {
+  id: number;
+  kind: NotificationKind;
+  title: string;
+  body: string | null;
+  link: string | null;
+  read: boolean;
+  created_at: string;
+}
+
+export interface NotificationsResponse {
+  items: AppNotification[];
+  unread_count: number;
+}
+
+export interface InvitePreview {
+  valid: boolean;
+  reason?: string;
+  email?: string;
+  role?: UserRole;
+  workspace_name?: string;
+  invited_by?: string | null;
+}
+
 export interface Conversation {
+  id: number;
   contact_id: number;
   name: string;
   wa_id: string;
+  status: ConversationStatus;
+  assigned_user: Assignee | null;
   opt_in_status: OptInStatus;
   window_open: boolean;
+  unread_count: number;
   last_message_at: string | null;
   last_message: string | null;
+  last_direction: "inbound" | "outbound" | null;
+}
+
+export interface ConversationCounts {
+  all: number;
+  mine: number;
+  unassigned: number;
+  open: number;
+  resolved: number;
+}
+
+export interface ContactContext {
+  id: number;
+  name: string;
+  wa_id: string;
+  tags: string[];
+  opt_in_status: OptInStatus;
+  opt_in_source: string | null;
+  opted_in_at: string | null;
+  last_inbound_at: string | null;
+  window_open: boolean;
+  message_count: number;
+  first_seen: string;
+}
+
+export interface ConversationNote {
+  id: number;
+  body: string;
+  created_at: string;
+  author: string;
+}
+
+export interface CannedReply {
+  id: number;
+  shortcut: string;
+  title: string;
+  body: string;
 }

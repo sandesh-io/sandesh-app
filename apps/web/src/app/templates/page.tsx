@@ -1,9 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "@/lib/api";
+import { PhonePreview } from "@/components/phone-preview";
 import { Badge, Button, Card, EmptyState, ErrorRetry, Field, PageHeader, PageSkeleton, Select, TextArea, TextInput } from "@/components/ui";
-import { Template, TemplateStatus } from "@/lib/types";
+import { HeaderType, LibraryTemplate, Template, TemplateButton, TemplateCategory, TemplateStatus } from "@/lib/types";
 
 const statusBadge: Record<TemplateStatus, { variant: "success" | "warning" | "danger" | "default"; label: string }> = {
   approved: { variant: "success", label: "Approved" },
@@ -13,121 +14,363 @@ const statusBadge: Record<TemplateStatus, { variant: "success" | "warning" | "da
   draft: { variant: "default", label: "Draft" },
 };
 
+const CATEGORY_INFO: Record<TemplateCategory, { rule: string; example: string }> = {
+  MARKETING: { rule: "Promotions, offers, announcements", example: "Sale is live · new arrivals · abandoned cart" },
+  UTILITY: { rule: "Transaction updates tied to an order/account", example: "Order confirmed · shipped · appointment reminder" },
+  AUTHENTICATION: { rule: "One-time passcodes only", example: "Login OTP · verification code" },
+};
+
+const LIMITS = { body: 1024, footer: 60, header: 60, button: 25 };
+
+interface Draft {
+  name: string; language: string; category: TemplateCategory;
+  header_type: HeaderType; header_text: string; footer_text: string;
+  body: string; variables: string[]; sample_values: string[]; buttons: TemplateButton[];
+}
+
+const EMPTY: Draft = {
+  name: "", language: "en", category: "MARKETING",
+  header_type: "none", header_text: "", footer_text: "",
+  body: "", variables: [], sample_values: [], buttons: [],
+};
+
 export default function TemplatesPage() {
   const [templates, setTemplates] = useState<Template[] | null>(null);
+  const [library, setLibrary] = useState<LibraryTemplate[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [showForm, setShowForm] = useState(false);
+  const [statusFilter, setStatusFilter] = useState("");
+  const [categoryFilter, setCategoryFilter] = useState("");
+  const [query, setQuery] = useState("");
 
-  const [name, setName] = useState("");
-  const [language, setLanguage] = useState("en");
-  const [category, setCategory] = useState("MARKETING");
-  const [body, setBody] = useState("");
-  const [submitting, setSubmitting] = useState(false);
-  const [formError, setFormError] = useState<string | null>(null);
+  const [building, setBuilding] = useState(false);
+  const [draft, setDraft] = useState<Draft>(EMPTY);
+  const [businessName, setBusinessName] = useState("Your business");
 
   const load = useCallback(() => {
     setError(null);
-    api<Template[]>("/v1/message_templates")
-      .then(setTemplates)
-      .catch((e) => setError(e.message));
-  }, []);
+    const params = new URLSearchParams();
+    if (statusFilter) params.set("status", statusFilter);
+    if (categoryFilter) params.set("category", categoryFilter);
+    if (query) params.set("q", query);
+    api<Template[]>(`/v1/message_templates?${params}`).then(setTemplates).catch((e) => setError(e.message));
+  }, [statusFilter, categoryFilter, query]);
 
   useEffect(() => {
-    load();
-    const t = setInterval(load, 5000); // pick up review status flips
-    return () => clearInterval(t);
-  }, [load]);
+    const t = setTimeout(load, query ? 300 : 0); // debounce search
+    return () => clearTimeout(t);
+  }, [load, query]);
 
-  async function submit(e: React.FormEvent) {
-    e.preventDefault();
-    setFormError(null);
-    setSubmitting(true);
+  useEffect(() => {
+    api<LibraryTemplate[]>("/v1/message_templates/library").then(setLibrary).catch(() => {});
+    api<{ workspace: { name: string } }>("/v1/auth/me").then((r) => setBusinessName(r.workspace.name)).catch(() => {});
+    const t = setInterval(load, 6000); // pick up review status flips
+    return () => clearInterval(t);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  function startBlank() { setDraft(EMPTY); setBuilding(true); }
+  function useLibrary(l: LibraryTemplate) {
+    setDraft({
+      name: l.key, language: "en", category: l.category,
+      header_type: l.header_type, header_text: l.header_text ?? "", footer_text: l.footer_text ?? "",
+      body: l.body, variables: l.variables, sample_values: l.sample_values, buttons: l.buttons,
+    });
+    setBuilding(true);
+  }
+
+  async function action(id: number, verb: "duplicate" | "resubmit", body?: Template) {
     try {
-      await api<Template>("/v1/message_templates", {
-        method: "POST",
-        body: JSON.stringify({ name: name.trim().toLowerCase().replace(/\s+/g, "_"), language, category, body }),
-      });
-      setName("");
-      setBody("");
-      setShowForm(false);
+      if (verb === "resubmit" && body) {
+        await api(`/v1/message_templates/${id}/resubmit`, { method: "POST", body: JSON.stringify(body) });
+      } else {
+        await api(`/v1/message_templates/${id}/duplicate`, { method: "POST" });
+      }
       load();
-    } catch (err) {
-      setFormError(err instanceof Error ? err.message : "Could not submit the template.");
-    } finally {
-      setSubmitting(false);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Action failed.");
     }
   }
 
-  if (error) return <ErrorRetry message={error} onRetry={load} />;
+  if (error && !templates) return <ErrorRetry message={error} onRetry={load} />;
   if (!templates) return <PageSkeleton />;
+
+  if (building) {
+    return <Builder draft={draft} setDraft={setDraft} businessName={businessName} onClose={() => setBuilding(false)} onSaved={() => { setBuilding(false); load(); }} />;
+  }
 
   return (
     <div className="animate-fade-in">
       <PageHeader
         title="Templates"
-        subtitle="Message templates go through Meta review before you can broadcast them."
-        action={<Button variant="primary" onClick={() => setShowForm((v) => !v)}>{showForm ? "Close" : "New template"}</Button>}
+        subtitle="Build, preview, and submit the approved messages Meta requires for marketing."
+        action={<Button variant="primary" onClick={startBlank}>New template</Button>}
       />
 
-      {showForm && (
-        <Card className="mb-6">
-          <form onSubmit={submit} className="space-y-5" noValidate>
-            <div className="grid gap-5 sm:grid-cols-3">
-              <Field label="Name" hint="Lowercase, underscores — Meta's format.">
-                <TextInput value={name} onChange={(e) => setName(e.target.value)} placeholder="spring_sale_2026" required autoFocus />
-              </Field>
-              <Field label="Language">
-                <Select value={language} onChange={(e) => setLanguage(e.target.value)}>
-                  <option value="en">English</option>
-                  <option value="en_GB">English (UK)</option>
-                  <option value="en_AU">English (AU)</option>
-                </Select>
-              </Field>
-              <Field label="Category" hint="Marketing costs more per message than utility.">
-                <Select value={category} onChange={(e) => setCategory(e.target.value)}>
-                  <option value="MARKETING">Marketing</option>
-                  <option value="UTILITY">Utility</option>
-                  <option value="AUTHENTICATION">Authentication</option>
-                </Select>
-              </Field>
-            </div>
-            <Field label="Body" hint="Use {{1}}, {{2}} for variables. Marketing templates need an opt-out line — e.g. “Reply STOP to opt out.”">
-              <TextArea value={body} onChange={(e) => setBody(e.target.value)} placeholder="Hi {{1}}! …" required />
-            </Field>
-            {formError && <p role="alert" className="rounded-2xl bg-danger-soft px-4 py-3 text-sm text-danger">{formError}</p>}
-            <div className="flex gap-3">
-              <Button type="submit" variant="primary" loading={submitting} disabled={!name || !body}>Submit for review</Button>
-              <Button type="button" variant="ghost" onClick={() => setShowForm(false)}>Cancel</Button>
-            </div>
-          </form>
-        </Card>
+      {/* Starter gallery — one-click to a working template */}
+      {library.length > 0 && (
+        <section className="mb-8">
+          <h2 className="mb-3 text-lg text-ink">Start from a proven template</h2>
+          <div className="flex gap-3 overflow-x-auto pb-2">
+            {library.map((l) => (
+              <button
+                key={l.key}
+                onClick={() => useLibrary(l)}
+                className="springy w-56 shrink-0 rounded-3xl border border-line bg-card p-4 text-left shadow-candy hover:border-accent"
+              >
+                <Badge variant={l.category === "MARKETING" ? "accent" : l.category === "UTILITY" ? "info" : "warning"}>{l.use_case}</Badge>
+                <p className="mt-2 font-semibold text-ink">{l.title}</p>
+                <p className="mt-1 line-clamp-2 text-xs text-ink-muted">{l.body}</p>
+              </button>
+            ))}
+          </div>
+        </section>
       )}
+
+      {/* Filters */}
+      <div className="mb-5 flex flex-wrap items-center gap-2">
+        <TextInput value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search templates…" className="max-w-xs" aria-label="Search" />
+        <Select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} aria-label="Status" className="max-w-[160px]">
+          <option value="">All statuses</option>
+          {Object.entries(statusBadge).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+        </Select>
+        <Select value={categoryFilter} onChange={(e) => setCategoryFilter(e.target.value)} aria-label="Category" className="max-w-[160px]">
+          <option value="">All categories</option>
+          <option value="MARKETING">Marketing</option>
+          <option value="UTILITY">Utility</option>
+          <option value="AUTHENTICATION">Authentication</option>
+        </Select>
+      </div>
 
       {templates.length === 0 ? (
         <EmptyState
-          title="No templates yet"
-          description="Create a template and submit it for Meta review. Approval usually takes minutes."
-          action={<Button variant="primary" onClick={() => setShowForm(true)}>New template</Button>}
+          title="No templates match"
+          description="Create a template from scratch or start from one of the proven templates above. Approval usually takes minutes."
+          action={<Button variant="primary" onClick={startBlank}>New template</Button>}
         />
       ) : (
         <div className="grid gap-4 md:grid-cols-2">
           {templates.map((t) => (
             <Card key={t.id} className="flex flex-col gap-3">
               <div className="flex items-start justify-between gap-3">
-                <div>
-                  <h2 className="font-mono text-sm font-medium text-ink">{t.name}</h2>
+                <div className="min-w-0">
+                  <h3 className="truncate font-mono text-sm font-semibold text-ink">{t.name}</h3>
                   <p className="readout mt-1 text-ink-muted">{t.language} · {t.category.toLowerCase()}</p>
                 </div>
-                <Badge variant={statusBadge[t.status].variant}>{statusBadge[t.status].label}</Badge>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {t.status === "approved" && t.quality_rating !== "UNKNOWN" && (
+                    <Badge variant={t.quality_rating === "GREEN" ? "success" : t.quality_rating === "YELLOW" ? "warning" : "danger"}>● {t.quality_rating}</Badge>
+                  )}
+                  <Badge variant={statusBadge[t.status].variant}>{statusBadge[t.status].label}</Badge>
+                </div>
               </div>
+              {(t.header_type === "text" && t.header_text) && <p className="text-sm font-semibold text-ink">{t.header_text}</p>}
               <p className="rounded-2xl bg-subtle px-3.5 py-2.5 text-sm leading-relaxed text-ink-secondary">{t.body}</p>
-              {t.status === "rejected" && t.rejected_reason && (
-                <p className="text-xs text-danger">Rejected: {t.rejected_reason}</p>
+              {t.footer_text && <p className="text-xs text-ink-muted">{t.footer_text}</p>}
+              {t.buttons.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {t.buttons.map((b, i) => <span key={i} className="rounded-full bg-accent-soft px-2.5 py-1 text-xs font-medium text-accent-strong">{b.text}</span>)}
+                </div>
               )}
+              {t.status === "rejected" && t.rejected_reason && <p className="text-xs text-danger">Rejected: {t.rejected_reason}</p>}
+              <div className="mt-auto flex gap-1 border-t border-line pt-3">
+                {t.status === "rejected" && <Button onClick={() => action(t.id, "resubmit", t)}>Resubmit</Button>}
+                <Button variant="ghost" onClick={() => action(t.id, "duplicate")}>Duplicate</Button>
+              </div>
             </Card>
           ))}
         </div>
       )}
     </div>
   );
+}
+
+// ── Two-pane builder ─────────────────────────────────────────────────────────
+
+function Builder({ draft, setDraft, businessName, onClose, onSaved }: {
+  draft: Draft; setDraft: (d: Draft) => void; businessName: string; onClose: () => void; onSaved: () => void;
+}) {
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const varCount = useMemo(() => {
+    const nums = [...draft.body.matchAll(/\{\{(\d+)\}\}/g)].map((m) => Number(m[1]));
+    return nums.length ? Math.max(...nums) : 0;
+  }, [draft.body]);
+
+  // keep variables + sample arrays sized to the body's placeholders
+  useEffect(() => {
+    setDraft({
+      ...draft,
+      variables: Array.from({ length: varCount }, (_, i) => draft.variables[i] ?? `Variable ${i + 1}`),
+      sample_values: Array.from({ length: varCount }, (_, i) => draft.sample_values[i] ?? ""),
+    });
+  }, [varCount]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const set = <K extends keyof Draft>(k: K, v: Draft[K]) => setDraft({ ...draft, [k]: v });
+  const preview = draft.body.replace(/\{\{(\d+)\}\}/g, (_, n) => draft.sample_values[Number(n) - 1] || `{{${n}}}`);
+  const headerPreview = draft.header_type === "text" ? draft.header_text.replace(/\{\{(\d+)\}\}/g, (_, n) => draft.sample_values[Number(n) - 1] || `{{${n}}}`) : draft.header_text;
+
+  const needsOptOut = draft.category === "MARKETING"
+    && !/stop|unsubscribe|opt.?out/i.test(draft.body)
+    && !/stop|unsubscribe|opt.?out/i.test(draft.footer_text)
+    && !draft.buttons.some((b) => b.type === "quick_reply" && /stop|unsubscribe/i.test(b.text));
+  const missingSamples = draft.sample_values.some((s) => !s.trim());
+  const overLimit = draft.body.length > LIMITS.body || draft.footer_text.length > LIMITS.footer || draft.header_text.length > LIMITS.header;
+  const canSubmit = Boolean(draft.name.trim() && draft.body.trim()) && !missingSamples && !overLimit;
+
+  async function submit() {
+    setError(null);
+    setSubmitting(true);
+    try {
+      await api<Template>("/v1/message_templates", {
+        method: "POST",
+        body: JSON.stringify({
+          ...draft,
+          name: draft.name.trim().toLowerCase().replace(/\s+/g, "_"),
+          buttons: draft.buttons,
+        }),
+      });
+      onSaved();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not submit the template.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  function addButton(type: TemplateButton["type"]) {
+    if (draft.buttons.length >= 10) return;
+    set("buttons", [...draft.buttons, { type, text: type === "quick_reply" ? "Stop promotions" : type === "url" ? "Visit website" : "Call us" }]);
+  }
+
+  return (
+    <div className="animate-fade-in">
+      <PageHeader title="New template" subtitle="Compose the components, add sample values, and submit for Meta review." />
+      <div className="grid gap-6 lg:grid-cols-5">
+        <div className="space-y-5 lg:col-span-3">
+          {/* Basics */}
+          <Card className="space-y-5">
+            <div className="grid gap-5 sm:grid-cols-3">
+              <Field label="Name" hint="Lowercase_snake."><TextInput value={draft.name} onChange={(e) => set("name", e.target.value)} placeholder="spring_sale_2026" autoFocus /></Field>
+              <Field label="Language">
+                <Select value={draft.language} onChange={(e) => set("language", e.target.value)}>
+                  <option value="en">English</option><option value="en_GB">English (UK)</option><option value="en_AU">English (AU)</option><option value="ne">Nepali</option>
+                </Select>
+              </Field>
+              <div />
+            </div>
+            <div>
+              <p className="mb-1.5 text-sm font-semibold text-ink">Category</p>
+              <div className="grid gap-2 sm:grid-cols-3">
+                {(Object.keys(CATEGORY_INFO) as TemplateCategory[]).map((cat) => (
+                  <button key={cat} onClick={() => set("category", cat)} className={`springy rounded-2xl border-2 p-3 text-left ${draft.category === cat ? "border-accent bg-accent-soft" : "border-line hover:border-line-strong"}`}>
+                    <p className="text-sm font-semibold text-ink">{cat[0] + cat.slice(1).toLowerCase()}</p>
+                    <p className="mt-0.5 text-[11px] leading-tight text-ink-muted">{CATEGORY_INFO[cat].rule}</p>
+                  </button>
+                ))}
+              </div>
+              <p className="mt-1.5 text-xs text-ink-muted">{CATEGORY_INFO[draft.category].example}</p>
+            </div>
+          </Card>
+
+          {/* Header */}
+          <Card className="space-y-4">
+            <p className="text-sm font-semibold text-ink">Header <span className="font-normal text-ink-muted">· optional</span></p>
+            <Select value={draft.header_type} onChange={(e) => set("header_type", e.target.value as HeaderType)}>
+              <option value="none">No header</option><option value="text">Text</option><option value="image">Image</option><option value="video">Video</option><option value="document">Document</option>
+            </Select>
+            {draft.header_type === "text" && (
+              <Field label="Header text" hint={<Meter n={draft.header_text.length} max={LIMITS.header} />}>
+                <TextInput value={draft.header_text} onChange={(e) => set("header_text", e.target.value)} placeholder="Order confirmed 🎉" />
+              </Field>
+            )}
+          </Card>
+
+          {/* Body + variables */}
+          <Card className="space-y-4">
+            <Field label="Body" hint={<Meter n={draft.body.length} max={LIMITS.body} />}>
+              <TextArea value={draft.body} onChange={(e) => set("body", e.target.value)} placeholder="Hi {{1}}, your order {{2}} ships on {{3}}." className="min-h-[120px]" />
+            </Field>
+            <p className="text-xs text-ink-muted">Use <code className="rounded bg-subtle px-1">{"{{1}}"}</code>, <code className="rounded bg-subtle px-1">{"{{2}}"}</code> for variables. WhatsApp formatting: <code className="rounded bg-subtle px-1">*bold*</code> <code className="rounded bg-subtle px-1">_italic_</code>.</p>
+            {varCount > 0 && (
+              <div className="rounded-2xl border border-line">
+                <p className="border-b border-line px-3 py-2 text-xs font-semibold text-ink">Sample values <span className="font-normal text-ink-muted">— Meta requires an example for each variable</span></p>
+                {Array.from({ length: varCount }, (_, i) => (
+                  <div key={i} className="flex items-center gap-3 px-3 py-2">
+                    <span className="w-10 shrink-0 font-mono text-xs text-accent-strong">{`{{${i + 1}}}`}</span>
+                    <TextInput value={draft.variables[i] ?? ""} onChange={(e) => set("variables", draft.variables.map((x, j) => (j === i ? e.target.value : x)))} placeholder={`Label ${i + 1}`} className="max-w-[140px]" aria-label={`Variable ${i + 1} label`} />
+                    <TextInput value={draft.sample_values[i] ?? ""} onChange={(e) => set("sample_values", draft.sample_values.map((x, j) => (j === i ? e.target.value : x)))} placeholder="Sample value" aria-label={`Variable ${i + 1} sample`} />
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
+
+          {/* Footer */}
+          <Card>
+            <Field label="Footer" hint={<Meter n={draft.footer_text.length} max={LIMITS.footer} />}>
+              <TextInput value={draft.footer_text} onChange={(e) => set("footer_text", e.target.value)} placeholder="Reply STOP to opt out" />
+            </Field>
+          </Card>
+
+          {/* Buttons */}
+          <Card className="space-y-3">
+            <div className="flex items-center justify-between">
+              <p className="text-sm font-semibold text-ink">Buttons <span className="font-normal text-ink-muted">· optional, up to 10</span></p>
+              <div className="flex gap-1">
+                <Button variant="ghost" onClick={() => addButton("quick_reply")}>+ Reply</Button>
+                <Button variant="ghost" onClick={() => addButton("url")}>+ Link</Button>
+                <Button variant="ghost" onClick={() => addButton("phone")}>+ Call</Button>
+              </div>
+            </div>
+            {draft.buttons.map((b, i) => (
+              <div key={i} className="flex flex-wrap items-center gap-2 rounded-2xl bg-subtle px-3 py-2">
+                <Badge variant="default">{b.type === "quick_reply" ? "Reply" : b.type === "url" ? "Link" : "Call"}</Badge>
+                <TextInput value={b.text} onChange={(e) => set("buttons", draft.buttons.map((x, j) => (j === i ? { ...x, text: e.target.value } : x)))} placeholder="Label" className="max-w-[140px]" aria-label={`Button ${i + 1} label`} />
+                {b.type === "url" && <TextInput value={b.url ?? ""} onChange={(e) => set("buttons", draft.buttons.map((x, j) => (j === i ? { ...x, url: e.target.value } : x)))} placeholder="https://…" className="flex-1" aria-label="URL" />}
+                {b.type === "phone" && <TextInput value={b.phone ?? ""} onChange={(e) => set("buttons", draft.buttons.map((x, j) => (j === i ? { ...x, phone: e.target.value } : x)))} placeholder="+61…" className="flex-1" aria-label="Phone" />}
+                <button onClick={() => set("buttons", draft.buttons.filter((_, j) => j !== i))} className="readout rounded-full px-2 text-ink-muted hover:text-danger" aria-label={`Remove button ${i + 1}`}>Remove</button>
+              </div>
+            ))}
+          </Card>
+
+          {/* Guardrails */}
+          {(needsOptOut || missingSamples) && (
+            <div className="rounded-2xl border border-warning/30 bg-warning-soft px-4 py-3">
+              <p className="readout text-warning">Before you submit</p>
+              <ul className="mt-1.5 space-y-1 text-sm text-ink-secondary">
+                {needsOptOut && <li>· Marketing templates need an opt-out — add “Reply STOP to opt out” to the footer, or a Stop reply button</li>}
+                {missingSamples && <li>· Every variable needs a sample value — Meta rejects templates without examples</li>}
+              </ul>
+            </div>
+          )}
+          {error && <p role="alert" className="rounded-2xl bg-danger-soft px-4 py-3 text-sm text-danger">{error}</p>}
+
+          <div className="flex items-center justify-between border-t border-line pt-4">
+            <Button variant="ghost" onClick={onClose}>Cancel</Button>
+            <Button variant="primary" onClick={submit} loading={submitting} disabled={!canSubmit}>Submit for review</Button>
+          </div>
+        </div>
+
+        <div className="lg:col-span-2">
+          <div className="sticky top-6">
+            <Card>
+              <PhonePreview
+                businessName={businessName}
+                body={preview}
+                category={draft.category}
+                headerType={draft.header_type}
+                headerText={headerPreview}
+                footerText={draft.footer_text}
+                buttons={draft.buttons}
+              />
+            </Card>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Meter({ n, max }: { n: number; max: number }) {
+  return <span className={`tabular font-mono text-[11px] ${n > max ? "text-danger" : "text-ink-muted"}`}>{n}/{max}</span>;
 }

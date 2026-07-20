@@ -28,6 +28,7 @@
   --info: #5d5a86;
   --info-soft: #e9e8f6;
   --wa-out: #e4f5dc; /* WhatsApp outbound bubble — kept authentic in previews */
+  --wa-read: #53bdeb; /* WhatsApp read receipt (blue double-tick) — kept authentic in previews */
 }
 
 @theme inline {
@@ -53,6 +54,7 @@
   --color-info: var(--info);
   --color-info-soft: var(--info-soft);
   --color-wa-out: var(--wa-out);
+  --color-wa-read: var(--wa-read);
   --font-sans: var(--font-body), system-ui, sans-serif;
   --font-mono: var(--font-mono-face), ui-monospace, monospace;
 }
@@ -100,9 +102,29 @@ h1, h2, h3 {
 .springy:active { transform: translateY(0) scale(0.98); }
 @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
 @keyframes pop-in { from { opacity: 0; transform: scale(0.96); } to { opacity: 1; transform: none; } }
+@keyframes drawer-in { from { opacity: 0; transform: translateX(24px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) {
   .animate-fade-in, .animate-pop-in { animation: none; }
   .springy, .springy:hover, .springy:active { transition: none; transform: none; }
+  [style*="drawer-in"] { animation: none !important; }
 }
 
 .tabular { font-variant-numeric: tabular-nums; }
+
+/* Live-signal pulse — a soft expanding ring behind the status dot */
+.live-dot { position: relative; }
+.live-dot::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  background: currentColor;
+  animation: live-ping 2s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
+@keyframes live-ping {
+  0% { transform: scale(1); opacity: 0.55; }
+  70%, 100% { transform: scale(2.4); opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .live-dot::before { animation: none; display: none; }
+}

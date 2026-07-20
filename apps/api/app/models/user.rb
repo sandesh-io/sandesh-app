@@ -1,5 +1,6 @@
 class User < ApplicationRecord
   belongs_to :workspace
+  has_many :notifications, dependent: :destroy
 
   has_secure_password
 

@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Bricolage_Grotesque, Onest, Spline_Sans_Mono } from "next/font/google";
 import "./globals.css";
 import { Shell } from "@/components/shell";
+import { ToastProvider } from "@/components/ui";
 
 const display = Bricolage_Grotesque({
   subsets: ["latin"],
@@ -35,7 +36,9 @@ export default function RootLayout({
       {/* suppressHydrationWarning: browser extensions inject attributes (bis_register etc.)
           into <body> before React hydrates — harmless, but noisy without this. */}
       <body className="min-h-full" suppressHydrationWarning>
-        <Shell>{children}</Shell>
+        <ToastProvider>
+          <Shell>{children}</Shell>
+        </ToastProvider>
       </body>
     </html>
   );

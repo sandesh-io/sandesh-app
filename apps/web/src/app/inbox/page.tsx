@@ -3,253 +3,494 @@
 import { useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/lib/api";
-import { Badge, Button, Card, EmptyState, ErrorRetry, PageHeader, PageSkeleton, Select, TextInput } from "@/components/ui";
 import { renderTemplate } from "@/lib/format";
-import { Contact, Conversation, Message, Template } from "@/lib/types";
+import {
+  Badge, Button, Card, EmptyState, ErrorRetry, IconButton, PageSkeleton, SegmentedTabs, Select, TextInput, useToast,
+} from "@/components/ui";
+import {
+  CannedReply, ContactContext, Conversation, ConversationCounts, ConversationNote,
+  ConversationStatus, Message, MessageStatus, Template,
+} from "@/lib/types";
+
+type Filter = "all" | "mine" | "unassigned" | "open" | "resolved";
+
+const statusChip: Record<ConversationStatus, { variant: "success" | "warning" | "info" | "default"; label: string }> = {
+  open: { variant: "success", label: "Open" },
+  pending: { variant: "info", label: "Pending" },
+  snoozed: { variant: "warning", label: "Snoozed" },
+  resolved: { variant: "default", label: "Resolved" },
+};
 
 interface Thread {
-  contact: Contact;
+  conversation: { id: number; status: ConversationStatus; window_open: boolean; assigned_user: { id: number; name: string } | null };
+  contact: ContactContext;
   messages: Message[];
+  notes: ConversationNote[];
+}
+
+// WhatsApp-style delivery receipts for outbound messages. Shape carries meaning
+// (clock / one tick / two ticks / error) so status is legible without relying on
+// color alone; read state adds the authentic blue. Label is exposed to a11y tech.
+const TICK_LABEL: Record<MessageStatus, string> = {
+  queued: "Sending",
+  sent: "Sent",
+  delivered: "Delivered",
+  read: "Read",
+  failed: "Failed",
+};
+
+function MessageTicks({ status }: { status: MessageStatus }) {
+  const label = TICK_LABEL[status] ?? status;
+  const wrap = (color: string, node: React.ReactNode) => (
+    <span role="img" aria-label={label} title={label} className={`ml-1 inline-flex translate-y-px align-middle ${color}`}>
+      {node}
+    </span>
+  );
+
+  if (status === "failed") {
+    return wrap("text-danger",
+      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <circle cx="8" cy="8" r="6.5" stroke="currentColor" strokeWidth="1.4" />
+        <path d="M8 4.6v4.1" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+        <circle cx="8" cy="11.2" r="0.85" fill="currentColor" />
+      </svg>);
+  }
+  if (status === "queued") {
+    return wrap("text-ink-muted",
+      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <circle cx="8" cy="8" r="6.25" stroke="currentColor" strokeWidth="1.3" />
+        <path d="M8 4.7V8l2.3 1.5" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>);
+  }
+  const isDouble = status === "delivered" || status === "read";
+  const color = status === "read" ? "text-wa-read" : "text-ink-muted";
+  return wrap(color,
+    <svg width={isDouble ? 17 : 12} height="12" viewBox={isDouble ? "0 0 22 16" : "0 0 15 16"} fill="none" aria-hidden="true">
+      <path d="M1 8.6 4.4 12 11 3.6" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+      {isDouble && <path d="M8 8.6 11.4 12 18 3.6" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />}
+    </svg>);
+}
+
+function windowLabel(lastInboundAt: string | null): { open: boolean; text: string } {
+  if (!lastInboundAt) return { open: false, text: "Window closed" };
+  const closesAt = new Date(lastInboundAt).getTime() + 24 * 3600 * 1000;
+  const ms = closesAt - Date.now();
+  if (ms <= 0) return { open: false, text: "Window closed" };
+  const h = Math.floor(ms / 3600000);
+  const m = Math.floor((ms % 3600000) / 60000);
+  return { open: true, text: `Window open · ${h}h ${m}m left` };
 }
 
 function InboxContent() {
-  const searchParams = useSearchParams();
-  const deepLinked = searchParams.get("contact");
+  const params = useSearchParams();
+  const deepLink = params.get("contact");
+  const toast = useToast();
 
   const [conversations, setConversations] = useState<Conversation[] | null>(null);
+  const [counts, setCounts] = useState<ConversationCounts | null>(null);
+  const [filter, setFilter] = useState<Filter>("all");
+  const [query, setQuery] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const [selected, setSelected] = useState<number | null>(deepLinked ? Number(deepLinked) : null);
+  const [selected, setSelected] = useState<number | null>(null);
   const [thread, setThread] = useState<Thread | null>(null);
-  const [draft, setDraft] = useState("");
-  const [sending, setSending] = useState(false);
-  const [sendError, setSendError] = useState<string | null>(null);
+  const [tab, setTab] = useState<"details" | "notes">("details");
 
-  // template composer (window closed)
   const [templates, setTemplates] = useState<Template[]>([]);
-  const [templateId, setTemplateId] = useState("");
-  const [values, setValues] = useState<string[]>([]);
-  const bottomRef = useRef<HTMLDivElement>(null);
-
-  const approved = useMemo(() => templates.filter((t) => t.status === "approved"), [templates]);
-  const template = approved.find((t) => String(t.id) === templateId) ?? null;
+  const [canned, setCanned] = useState<CannedReply[]>([]);
+  const [me, setMe] = useState<{ id: number; name: string } | null>(null);
 
   const loadList = useCallback(() => {
-    setError(null);
-    api<Conversation[]>("/v1/conversations")
-      .then((list) => {
-        setConversations(list);
-        setSelected((cur) => cur ?? list[0]?.contact_id ?? null);
+    const qs = new URLSearchParams({ filter });
+    if (query) qs.set("q", query);
+    api<{ conversations: Conversation[]; counts: ConversationCounts }>(`/v1/conversations?${qs}`)
+      .then((r) => {
+        setConversations(r.conversations);
+        setCounts(r.counts);
       })
       .catch((e) => setError(e.message));
-  }, []);
+  }, [filter, query]);
+
+  // Auto-open the latest conversation (list is activity-sorted, so [0] is newest)
+  // — or the deep-linked one — as soon as conversations load and none is picked.
+  useEffect(() => {
+    if (selected != null || !conversations || conversations.length === 0) return;
+    const target = deepLink && conversations.some((c) => c.id === Number(deepLink)) ? Number(deepLink) : conversations[0].id;
+    setSelected(target);
+  }, [conversations, selected, deepLink]);
 
   const loadThread = useCallback(() => {
     if (selected == null) return;
-    api<Thread>(`/v1/conversations/${selected}`)
-      .then(setThread)
-      .catch(() => setThread(null));
+    api<Thread>(`/v1/conversations/${selected}`).then(setThread).catch(() => setThread(null));
   }, [selected]);
 
   useEffect(() => {
-    loadList();
     api<Template[]>("/v1/message_templates").then(setTemplates).catch(() => {});
-    const t = setInterval(loadList, 5000);
-    return () => clearInterval(t);
-  }, [loadList]);
+    api<CannedReply[]>("/v1/canned_replies").then(setCanned).catch(() => {});
+    api<{ user: { id: number; name: string } }>("/v1/auth/me").then((r) => setMe(r.user)).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    const t = setTimeout(loadList, query ? 300 : 0);
+    const iv = setInterval(loadList, 5000);
+    return () => { clearTimeout(t); clearInterval(iv); };
+  }, [loadList, query]);
 
   useEffect(() => {
     setThread(null);
-    setSendError(null);
     loadThread();
-    const t = setInterval(loadThread, 4000);
-    return () => clearInterval(t);
-  }, [loadThread]);
+    if (selected != null) api(`/v1/conversations/${selected}/read`, { method: "PATCH" }).then(loadList).catch(() => {});
+    const iv = setInterval(loadThread, 4000);
+    return () => clearInterval(iv);
+  }, [loadThread]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  useEffect(() => {
-    if (template) setValues(template.variables.map(() => ""));
-  }, [templateId]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ block: "end" });
-  }, [thread?.messages.length]);
-
-  async function sendFreeform(e: React.FormEvent) {
-    e.preventDefault();
-    if (selected == null || !draft.trim()) return;
-    setSending(true);
-    setSendError(null);
-    try {
-      await api<Message>(`/v1/conversations/${selected}/reply`, {
-        method: "POST",
-        body: JSON.stringify({ body: draft.trim() }),
-      });
-      setDraft("");
-      loadThread();
-    } catch (err) {
-      setSendError(err instanceof Error ? err.message : "Could not send.");
-    } finally {
-      setSending(false);
-    }
+  async function convoAction(path: string, body?: object) {
+    if (selected == null) return;
+    await api(`/v1/conversations/${selected}/${path}`, { method: "PATCH", body: body ? JSON.stringify(body) : undefined });
+    loadThread();
+    loadList();
   }
 
-  async function sendTemplate(e: React.FormEvent) {
-    e.preventDefault();
-    if (selected == null || !template) return;
-    setSending(true);
-    setSendError(null);
-    try {
-      await api<Message>(`/v1/conversations/${selected}/send_template`, {
-        method: "POST",
-        body: JSON.stringify({ message_template_id: template.id, variable_values: values }),
-      });
-      setTemplateId("");
-      loadThread();
-    } catch (err) {
-      setSendError(err instanceof Error ? err.message : "Could not send.");
-    } finally {
-      setSending(false);
-    }
-  }
+  if (error && !conversations) return <ErrorRetry message={error} onRetry={loadList} />;
+  if (!conversations || !counts) return <PageSkeleton />;
 
-  if (error) return <ErrorRetry message={error} onRetry={loadList} />;
-  if (!conversations) return <PageSkeleton />;
-
-  const selectedConversationMissing = selected != null && !conversations.some((c) => c.contact_id === selected);
+  const filterTabs = [
+    { value: "all" as Filter, label: "All", count: counts.all },
+    { value: "mine" as Filter, label: "Mine", count: counts.mine },
+    { value: "unassigned" as Filter, label: "Unassigned", count: counts.unassigned },
+    { value: "resolved" as Filter, label: "Resolved", count: counts.resolved },
+  ];
 
   return (
     <div className="animate-fade-in">
-      <PageHeader title="Inbox" subtitle="Free-form while a contact's 24-hour window is open; approved templates any time." />
+      <div className="mb-5">
+        <h1 className="text-[2.1rem] leading-tight text-ink">Inbox</h1>
+        <p className="mt-1 text-sm text-ink-secondary">Your team&apos;s shared WhatsApp conversations — assign, resolve, and reply with AI help.</p>
+      </div>
 
-      {conversations.length === 0 && !selectedConversationMissing ? (
-        <EmptyState
-          title="No conversations yet"
-          description="When contacts reply to your campaigns — or you message one from Contacts — threads appear here."
-        />
-      ) : (
-        <div className="grid gap-6 lg:grid-cols-3">
-          <Card className="max-h-[70vh] overflow-y-auto p-2 lg:col-span-1">
-            <ul aria-label="Conversations">
-              {conversations.map((c) => (
-                <li key={c.contact_id}>
+      <div className="grid gap-4 lg:grid-cols-[minmax(0,320px)_minmax(0,1fr)_minmax(0,300px)]">
+        {/* ── LEFT: list + filters ── */}
+        <Card className="flex max-h-[76vh] flex-col p-3">
+          <TextInput value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search name or number…" aria-label="Search conversations" className="mb-2" />
+          <div className="mb-2 overflow-x-auto pb-1">
+            <SegmentedTabs options={filterTabs} value={filter} onChange={setFilter} ariaLabel="Filter conversations" />
+          </div>
+          <ul aria-label="Conversations" className="-mx-1 flex-1 space-y-1 overflow-y-auto px-1">
+            {conversations.length === 0 && <li className="py-10 text-center text-sm text-ink-muted">No conversations here.</li>}
+            {conversations.map((c) => {
+              const active = selected === c.id;
+              return (
+                <li key={c.id}>
                   <button
-                    onClick={() => setSelected(c.contact_id)}
-                    aria-current={selected === c.contact_id ? "true" : undefined}
-                    className={`springy min-h-[44px] w-full rounded-2xl px-3 py-3 text-left ${
-                      selected === c.contact_id ? "bg-accent-soft" : "hover:bg-subtle"
-                    }`}
+                    onClick={() => setSelected(c.id)}
+                    aria-current={active ? "true" : undefined}
+                    className={`springy w-full rounded-2xl px-3 py-2.5 text-left ${active ? "bg-accent-soft" : "hover:bg-subtle"}`}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="font-medium text-ink">{c.name}</p>
-                      {c.last_message_at && (
-                        <span className="shrink-0 font-mono text-[10px] text-ink-muted">
-                          {new Date(c.last_message_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-                        </span>
-                      )}
+                    <div className="flex items-center gap-2">
+                      <span aria-hidden className="flex size-8 shrink-0 items-center justify-center rounded-full bg-accent/15 text-sm font-semibold text-accent-strong">{c.name.charAt(0).toUpperCase()}</span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <p className={`truncate text-sm ${c.unread_count > 0 ? "font-bold text-ink" : "font-medium text-ink"}`}>{c.name}</p>
+                          {c.last_message_at && <span className="shrink-0 font-mono text-[10px] text-ink-muted">{new Date(c.last_message_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>}
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <p className="min-w-0 flex-1 truncate text-xs text-ink-muted">{c.last_direction === "outbound" ? "You: " : ""}{c.last_message}</p>
+                          {c.unread_count > 0 && <span className="tabular shrink-0 rounded-full bg-accent px-1.5 text-[10px] font-bold text-white">{c.unread_count}</span>}
+                        </div>
+                        <div className="mt-1 flex items-center gap-1.5">
+                          <Badge variant={statusChip[c.status].variant}>{statusChip[c.status].label}</Badge>
+                          {c.assigned_user ? <span className="readout text-ink-muted">{c.assigned_user.name.split(" ")[0]}</span> : <span className="readout text-ink-muted">unassigned</span>}
+                        </div>
+                      </div>
                     </div>
-                    <p className="mt-0.5 truncate text-xs text-ink-muted">{c.last_message}</p>
                   </button>
                 </li>
-              ))}
-            </ul>
+              );
+            })}
+          </ul>
+        </Card>
+
+        {/* ── CENTER: chat ── */}
+        {conversations.length === 0 ? (
+          <Card className="flex items-center justify-center">
+            <EmptyState title="No conversations yet" description="When a customer replies to a campaign — or you message someone from Contacts — the thread opens here." />
           </Card>
+        ) : !thread ? (
+          <Card className="flex items-center justify-center"><p className="text-sm text-ink-muted">Opening latest conversation…</p></Card>
+        ) : (
+          <ChatPane thread={thread} templates={templates} canned={canned} me={me} onAction={convoAction} onSent={() => { loadThread(); loadList(); }} toast={toast} />
+        )}
 
-          <Card className="flex max-h-[70vh] flex-col lg:col-span-2">
-            {!thread ? (
-              <p className="py-16 text-center text-sm text-ink-muted">Loading conversation…</p>
-            ) : (
-              <>
-                <div className="mb-3 flex items-center justify-between border-b border-line pb-3">
-                  <div>
-                    <p className="font-medium text-ink">{thread.contact.name}</p>
-                    <p className="tabular font-mono text-[11px] text-ink-muted">+{thread.contact.wa_id}</p>
-                  </div>
-                  {thread.contact.window_open ? (
-                    <Badge variant="success">24h window open</Badge>
-                  ) : (
-                    <Badge variant="warning">Window closed — template only</Badge>
-                  )}
-                </div>
+        {/* ── RIGHT: context ── */}
+        {thread && (
+          <Card className="max-h-[76vh] overflow-y-auto">
+            <div className="mb-3">
+              <SegmentedTabs options={[{ value: "details", label: "Details" }, { value: "notes", label: `Notes` }]} value={tab} onChange={setTab} ariaLabel="Context" />
+            </div>
+            {tab === "details" ? <ContextPanel c={thread.contact} /> : <NotesPanel notes={thread.notes} conversationId={thread.conversation.id} onAdded={loadThread} />}
+          </Card>
+        )}
+      </div>
+    </div>
+  );
+}
 
-                <div className="flex-1 space-y-2 overflow-y-auto py-2" aria-live="polite">
-                  {thread.messages.length === 0 && (
-                    <p className="py-8 text-center text-sm text-ink-muted">No messages yet — open the conversation with a template below.</p>
-                  )}
-                  {thread.messages.map((m) => (
-                    <div key={m.id} className={`flex ${m.direction === "outbound" ? "justify-end" : "justify-start"}`}>
-                      <div
-                        className={`max-w-[75%] px-3.5 py-2.5 text-sm leading-relaxed ${
-                          m.direction === "outbound"
-                            ? "rounded-2xl rounded-br-md bg-wa-out text-ink"
-                            : "rounded-2xl rounded-bl-md border border-line bg-card text-ink"
-                        }`}
-                      >
-                        {m.body}
-                        <span className="mt-1 block text-right font-mono text-[10px] text-ink-muted">
-                          {m.automated && <span className="mr-1.5 rounded-full bg-accent-soft px-1.5 py-px text-accent-strong">AUTO</span>}
-                          {new Date(m.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-                          {m.direction === "outbound" && (m.status === "read" || m.status === "delivered" ? " ✓✓" : m.status === "failed" ? " ✗" : " ✓")}
-                        </span>
-                      </div>
-                    </div>
-                  ))}
-                  <div ref={bottomRef} />
-                </div>
+// ── Chat pane ────────────────────────────────────────────────────────────────
 
-                <div className="mt-3 border-t border-line pt-3">
-                  {sendError && <p role="alert" className="mb-2 rounded-2xl bg-danger-soft px-3 py-2 text-xs text-danger">{sendError}</p>}
+function ChatPane({ thread, templates, canned, me, onAction, onSent, toast }: {
+  thread: Thread; templates: Template[]; canned: CannedReply[]; me: { id: number; name: string } | null;
+  onAction: (path: string, body?: object) => Promise<void>; onSent: () => void; toast: ReturnType<typeof useToast>;
+}) {
+  const { contact, conversation, messages } = thread;
+  const wl = windowLabel(contact.last_inbound_at);
+  const [draft, setDraft] = useState("");
+  const [sending, setSending] = useState(false);
+  const [cannedOpen, setCannedOpen] = useState(false);
+  const [suggesting, setSuggesting] = useState(false);
+  const bottomRef = useRef<HTMLDivElement>(null);
 
-                  {thread.contact.window_open ? (
-                    <form onSubmit={sendFreeform} className="flex gap-2">
-                      <TextInput
-                        value={draft}
-                        onChange={(e) => setDraft(e.target.value)}
-                        placeholder="Type a reply…"
-                        aria-label="Reply"
-                      />
-                      <Button type="submit" variant="primary" loading={sending} disabled={!draft.trim()}>
-                        Send
-                      </Button>
-                    </form>
-                  ) : (
-                    <form onSubmit={sendTemplate} className="space-y-3">
-                      <p className="readout text-ink-muted">Window closed — open the conversation with an approved template</p>
-                      <div className="flex flex-wrap gap-2">
-                        <Select value={templateId} onChange={(e) => setTemplateId(e.target.value)} aria-label="Template" required>
-                          <option value="">Choose template…</option>
-                          {approved.map((t) => (
-                            <option key={t.id} value={t.id}>{t.name} · {t.language}</option>
-                          ))}
-                        </Select>
-                      </div>
-                      {template && template.variables.length > 0 && (
-                        <div className="grid gap-2 sm:grid-cols-2">
-                          {template.variables.map((label, i) => (
-                            <TextInput
-                              key={i}
-                              value={values[i] ?? ""}
-                              onChange={(e) => setValues((v) => v.map((x, j) => (j === i ? e.target.value : x)))}
-                              placeholder={i === 0 ? `${label} (blank = contact name)` : label}
-                              aria-label={`Variable ${i + 1}: ${label}`}
-                            />
-                          ))}
-                        </div>
-                      )}
-                      {template && (
-                        <p className="rounded-2xl bg-subtle px-3 py-2 text-xs leading-relaxed text-ink-secondary">
-                          {renderTemplate(template.body, values, thread.contact.name)}
-                        </p>
-                      )}
-                      <Button type="submit" variant="primary" loading={sending} disabled={!template}>
-                        Send template
-                      </Button>
-                    </form>
-                  )}
-                </div>
-              </>
+  // template composer (window closed)
+  const approved = useMemo(() => templates.filter((t) => t.status === "approved"), [templates]);
+  const [templateId, setTemplateId] = useState("");
+  const [values, setValues] = useState<string[]>([]);
+  const template = approved.find((t) => String(t.id) === templateId) ?? null;
+  useEffect(() => { if (template) setValues(template.variables.map(() => "")); }, [templateId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => { bottomRef.current?.scrollIntoView({ block: "end" }); }, [messages.length]);
+
+  const cannedMatches = useMemo(() => {
+    if (!draft.startsWith("/")) return [];
+    const q = draft.slice(1).toLowerCase();
+    return canned.filter((c) => c.shortcut.includes(q) || c.title.toLowerCase().includes(q));
+  }, [draft, canned]);
+  useEffect(() => setCannedOpen(cannedMatches.length > 0 && draft.startsWith("/")), [cannedMatches, draft]);
+
+  function insertCanned(c: CannedReply) {
+    setDraft(c.body.replace("{{name}}", contact.name.split(" ")[0]));
+    setCannedOpen(false);
+  }
+
+  async function sendReply() {
+    if (!draft.trim()) return;
+    setSending(true);
+    try {
+      await api(`/v1/conversations/${conversation.id}/reply`, { method: "POST", body: JSON.stringify({ body: draft.trim() }) });
+      setDraft("");
+      onSent();
+    } catch (e) {
+      toast.show("error", e instanceof Error ? e.message : "Could not send.");
+    } finally {
+      setSending(false);
+    }
+  }
+
+  async function sendTemplate() {
+    if (!template) return;
+    setSending(true);
+    try {
+      await api(`/v1/conversations/${conversation.id}/send_template`, { method: "POST", body: JSON.stringify({ message_template_id: template.id, variable_values: values }) });
+      setTemplateId("");
+      onSent();
+      toast.show("success", "Template sent — waiting for the customer to re-open the window.");
+    } catch (e) {
+      toast.show("error", e instanceof Error ? e.message : "Could not send.");
+    } finally {
+      setSending(false);
+    }
+  }
+
+  async function suggest() {
+    setSuggesting(true);
+    try {
+      const r = await api<{ suggestion: string | null; reason: string | null }>(`/v1/conversations/${conversation.id}/suggest`, { method: "POST" });
+      if (r.suggestion) setDraft(r.suggestion);
+      else toast.show("info", r.reason ?? "No suggestion available.");
+    } finally {
+      setSuggesting(false);
+    }
+  }
+
+  const assignedToMe = conversation.assigned_user?.id === me?.id;
+
+  return (
+    <Card className="flex max-h-[76vh] flex-col p-0">
+      {/* header */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3">
+        <div className="min-w-0">
+          <p className="truncate font-semibold text-ink">{contact.name}</p>
+          <p className="tabular font-mono text-[11px] text-ink-muted">+{contact.wa_id}</p>
+        </div>
+        <div className="flex items-center gap-1.5">
+          <span className={`readout rounded-full px-2.5 py-1 ${wl.open ? "bg-success-soft text-success" : "bg-warning-soft text-warning"}`}>{wl.text}</span>
+          <Button variant="ghost" onClick={() => onAction("assign", { user_id: assignedToMe ? null : "me" })}>{assignedToMe ? "Unassign" : "Assign to me"}</Button>
+          <StatusMenu status={conversation.status} onSelect={(s, body) => onAction("status", { status: s, ...body })} />
+        </div>
+      </div>
+
+      {/* thread */}
+      <div className="flex-1 space-y-2 overflow-y-auto px-4 py-3" aria-live="polite">
+        {messages.length === 0 && <p className="py-10 text-center text-sm text-ink-muted">No messages yet.</p>}
+        {messages.map((m) => (
+          <div key={m.id} className={`flex ${m.direction === "outbound" ? "justify-end" : "justify-start"}`}>
+            <div className={`max-w-[75%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed ${m.direction === "outbound" ? "rounded-br-md bg-wa-out text-ink" : "rounded-bl-md border border-line bg-card text-ink"}`}>
+              {m.body}
+              <span className="mt-1 block text-right font-mono text-[10px] text-ink-muted">
+                {m.automated && <span className="mr-1.5 rounded-full bg-accent-soft px-1.5 py-px text-accent-strong">AUTO</span>}
+                {new Date(m.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                {m.direction === "outbound" && <MessageTicks status={m.status} />}
+              </span>
+            </div>
+          </div>
+        ))}
+        <div ref={bottomRef} />
+      </div>
+
+      {/* composer */}
+      <div className="border-t border-line p-3">
+        {wl.open ? (
+          <form onSubmit={(e) => { e.preventDefault(); sendReply(); }} className="relative">
+            {cannedOpen && (
+              <div className="absolute bottom-full mb-2 w-full overflow-hidden rounded-2xl border border-line bg-card shadow-candy-lg">
+                <p className="readout border-b border-line px-3 py-1.5 text-ink-muted">Saved replies</p>
+                {cannedMatches.map((c) => (
+                  <button key={c.id} type="button" onClick={() => insertCanned(c)} className="block w-full px-3 py-2 text-left hover:bg-subtle">
+                    <span className="font-mono text-xs text-accent-strong">/{c.shortcut}</span>
+                    <span className="ml-2 text-sm font-medium text-ink">{c.title}</span>
+                    <p className="truncate text-xs text-ink-muted">{c.body}</p>
+                  </button>
+                ))}
+              </div>
             )}
-          </Card>
+            <div className="flex items-end gap-2">
+              <TextInput
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                placeholder="Type a reply, or / for saved replies…"
+                aria-label="Reply"
+              />
+              <IconButton label="Suggest a reply with AI" onClick={suggest} disabled={suggesting} className="bg-accent-soft text-accent-strong hover:bg-accent hover:text-white">
+                {suggesting ? <span className="inline-block size-4 animate-spin rounded-full border-2 border-current border-t-transparent" /> : "✦"}
+              </IconButton>
+              <Button type="submit" variant="primary" loading={sending} disabled={!draft.trim()}>Send</Button>
+            </div>
+            <p className="mt-1 px-1 text-[11px] text-ink-muted">✦ AI drafts a reply from your business profile · / inserts a saved reply</p>
+          </form>
+        ) : (
+          <form onSubmit={(e) => { e.preventDefault(); sendTemplate(); }} className="space-y-2">
+            <p className="readout text-warning">Window closed — re-engage with an approved template</p>
+            <div className="flex gap-2">
+              <Select value={templateId} onChange={(e) => setTemplateId(e.target.value)} aria-label="Template" required>
+                <option value="">Choose template…</option>
+                {approved.map((t) => <option key={t.id} value={t.id}>{t.name} · {t.language}</option>)}
+              </Select>
+              <Button type="submit" variant="primary" loading={sending} disabled={!template}>Send template</Button>
+            </div>
+            {template && template.variables.length > 1 && (
+              <div className="grid gap-2 sm:grid-cols-2">
+                {template.variables.map((label, i) => i === 0 ? null : (
+                  <TextInput key={i} value={values[i] ?? ""} onChange={(e) => setValues((v) => v.map((x, j) => (j === i ? e.target.value : x)))} placeholder={label} aria-label={label} />
+                ))}
+              </div>
+            )}
+            {template && <p className="rounded-2xl bg-subtle px-3 py-2 text-xs leading-relaxed text-ink-secondary">{renderTemplate(template.body, values, contact.name)}</p>}
+          </form>
+        )}
+      </div>
+    </Card>
+  );
+}
+
+function StatusMenu({ status, onSelect }: { status: ConversationStatus; onSelect: (s: ConversationStatus, body?: object) => void }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="relative">
+      {status === "resolved" ? (
+        <Button onClick={() => onSelect("open")}>Reopen</Button>
+      ) : (
+        <Button variant="primary" onClick={() => onSelect("resolved")}>Resolve</Button>
+      )}
+      <IconButton label="More status options" onClick={() => setOpen((o) => !o)}>⋯</IconButton>
+      {open && (
+        <>
+          <div className="fixed inset-0 z-10" onClick={() => setOpen(false)} aria-hidden />
+          <div className="absolute right-0 top-full z-20 mt-1 w-44 overflow-hidden rounded-2xl border border-line bg-card shadow-candy-lg">
+            {[
+              ["Mark pending", () => onSelect("pending")],
+              ["Snooze 1 hour", () => onSelect("snoozed", { snooze_until: new Date(Date.now() + 3600e3).toISOString() })],
+              ["Snooze to tomorrow", () => onSelect("snoozed", { snooze_until: new Date(Date.now() + 24 * 3600e3).toISOString() })],
+            ].map(([label, fn]) => (
+              <button key={label as string} onClick={() => { (fn as () => void)(); setOpen(false); }} className="block w-full px-3 py-2 text-left text-sm hover:bg-subtle">{label as string}</button>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+// ── Context panels ───────────────────────────────────────────────────────────
+
+function ContextPanel({ c }: { c: ContactContext }) {
+  const rows: [string, string][] = [
+    ["WhatsApp", `+${c.wa_id}`],
+    ["Consent", c.opt_in_status.replace("_", " ")],
+    ["Consent source", c.opt_in_source || "—"],
+    ["Messages", String(c.message_count)],
+    ["First seen", new Date(c.first_seen).toLocaleDateString()],
+  ];
+  return (
+    <div>
+      <div className="mb-4 flex items-center gap-3">
+        <span aria-hidden className="flex size-11 items-center justify-center rounded-full bg-accent/15 text-lg font-bold text-accent-strong">{c.name.charAt(0).toUpperCase()}</span>
+        <div><p className="font-semibold text-ink">{c.name}</p><p className="tabular font-mono text-[11px] text-ink-muted">+{c.wa_id}</p></div>
+      </div>
+      {c.tags.length > 0 && (
+        <div className="mb-4 flex flex-wrap gap-1.5">
+          {c.tags.map((t) => <Badge key={t}>{t}</Badge>)}
         </div>
       )}
+      <dl className="space-y-2.5 text-sm">
+        {rows.map(([k, v]) => (
+          <div key={k} className="flex items-center justify-between gap-3">
+            <dt className="text-ink-muted">{k}</dt>
+            <dd className="text-right font-medium text-ink">{v}</dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  );
+}
+
+function NotesPanel({ notes, conversationId, onAdded }: { notes: ConversationNote[]; conversationId: number; onAdded: () => void }) {
+  const [body, setBody] = useState("");
+  const [saving, setSaving] = useState(false);
+  async function add(e: React.FormEvent) {
+    e.preventDefault();
+    if (!body.trim()) return;
+    setSaving(true);
+    try {
+      await api(`/v1/conversations/${conversationId}/notes`, { method: "POST", body: JSON.stringify({ body: body.trim() }) });
+      setBody("");
+      onAdded();
+    } finally {
+      setSaving(false);
+    }
+  }
+  return (
+    <div>
+      <p className="mb-3 text-xs text-ink-muted">Internal notes — your team only, never sent to the customer.</p>
+      <div className="mb-3 space-y-2">
+        {notes.length === 0 && <p className="text-sm text-ink-muted">No notes yet.</p>}
+        {notes.map((n) => (
+          <div key={n.id} className="rounded-2xl bg-warning-soft/60 px-3 py-2">
+            <p className="text-sm text-ink">{n.body}</p>
+            <p className="mt-1 text-[11px] text-ink-muted">{n.author} · {new Date(n.created_at).toLocaleString()}</p>
+          </div>
+        ))}
+      </div>
+      <form onSubmit={add} className="space-y-2">
+        <TextInput value={body} onChange={(e) => setBody(e.target.value)} placeholder="Add a note…" aria-label="New note" />
+        <Button type="submit" variant="secondary" loading={saving} disabled={!body.trim()} className="w-full">Add note</Button>
+      </form>
     </div>
   );
 }

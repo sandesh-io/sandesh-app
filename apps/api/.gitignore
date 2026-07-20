@@ -10,3 +10,7 @@
 /storage/*
 !/storage/.keep
 /config/master.key
+
+# Vendored gems — installed locally via BUNDLE_PATH, never commit
+/vendor/bundle/
+/.bundle/

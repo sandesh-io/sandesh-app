@@ -1,81 +1,158 @@
 module V1
   class ConversationsController < ApplicationController
+    # GET /v1/conversations?filter=all|mine|unassigned|open|resolved&q=
     def index
-      contact_ids = current_workspace.messages.distinct.pluck(:contact_id)
-      conversations = Contact.where(id: contact_ids).includes(:messages).map do |contact|
-        last = contact.messages.max_by(&:created_at)
-        {
-          contact_id: contact.id, name: contact.name, wa_id: contact.wa_id,
-          opt_in_status: contact.opt_in_status, window_open: contact.window_open?,
-          last_message_at: last&.created_at, last_message: last&.body
-        }
+      scope = current_workspace.conversations.includes(:contact, :assigned_user)
+      scope = apply_filter(scope, params[:filter])
+      if params[:q].present?
+        ids = current_workspace.contacts.where("name ILIKE :q OR wa_id ILIKE :q", q: "%#{params[:q]}%").select(:id)
+        scope = scope.where(contact_id: ids)
       end
-      render json: conversations.sort_by { |c| c[:last_message_at] }.reverse
+
+      render json: {
+        conversations: scope.by_activity.limit(200).map { |c| summary(c) },
+        counts: filter_counts
+      }
     end
 
     def show
-      contact = current_workspace.contacts.find(params[:id])
+      convo = find_convo
       render json: {
-        contact: contact.as_json.merge(window_open: contact.window_open?),
-        messages: contact.messages.order(:created_at)
+        conversation: detail(convo),
+        contact: contact_context(convo.contact),
+        messages: convo.messages.order(:created_at),
+        notes: convo.conversation_notes.includes(:user).order(:created_at)
+                     .map { |n| n.as_json(only: %i[id body created_at]).merge(author: n.user.name) }
       }
     end
 
     # Free-form reply — Cloud API allows it only inside the open 24h window.
     def reply
-      contact = current_workspace.contacts.find(params[:id])
+      convo = find_convo
+      contact = convo.contact
       unless contact.window_open?
-        return render json: { error: "24-hour window is closed. Send an approved template via a campaign instead." },
-                      status: :unprocessable_entity
+        return render json: { error: "24-hour window is closed. Send an approved template instead." }, status: :unprocessable_entity
       end
-
       body = params[:body].to_s.strip
       return render json: { error: "Message can't be empty." }, status: :unprocessable_entity if body.empty?
 
       result = Whatsapp::Client.for(current_workspace).send_text(contact:, body:)
       message = current_workspace.messages.create!(
         contact:, direction: "outbound", body:,
-        status: result.ok? ? "sent" : "failed",
-        wa_message_id: result.wa_message_id, error_message: result.error
+        status: result.ok? ? "sent" : "failed", wa_message_id: result.wa_message_id, error_message: result.error
       )
-
       render json: message, status: result.ok? ? :created : :bad_gateway
     end
 
-    # POST /v1/conversations/:id/send_template — message ONE contact outside the 24h
-    # window, the only compliant way: an approved template, to an opted-in contact.
+    # Message ONE contact outside the window: approved template only.
     def send_template
-      contact = current_workspace.contacts.find(params[:id])
+      convo = find_convo
+      contact = convo.contact
       unless contact.opt_in_status == "opted_in"
         return render json: { error: "This contact hasn't opted in — record consent first." }, status: :unprocessable_entity
       end
-
       template = current_workspace.message_templates.approved.find_by(id: params[:message_template_id])
       return render json: { error: "Pick an approved template." }, status: :unprocessable_entity if template.nil?
 
       values = Array(params[:variable_values]).map(&:to_s)
-      if (missing = missing_variables(template, values)).any?
-        return render json: { error: "Fill in template variable#{'s' if missing.many?} #{missing.join(', ')} — Meta rejects empty parameters." },
-                      status: :unprocessable_entity
-      end
       result = Whatsapp::Client.for(current_workspace).send_template(contact:, template:, values:)
-
       message = current_workspace.messages.create!(
-        contact:, direction: "outbound",
-        body: template.render(values, contact.name),
-        status: result.ok? ? "sent" : "failed",
-        wa_message_id: result.wa_message_id, error_message: result.error
+        contact:, direction: "outbound", body: template.render(values, contact.name),
+        status: result.ok? ? "sent" : "failed", wa_message_id: result.wa_message_id, error_message: result.error
       )
       MockLifecycleJob.perform_later(message.id) if result.ok? && !current_workspace.live?
-
       render json: message, status: result.ok? ? :created : :bad_gateway
+    end
+
+    # PATCH /v1/conversations/:id/assign  body: { user_id | "me" | null }
+    def assign
+      convo = find_convo
+      user_id = params[:user_id] == "me" ? current_user.id : params[:user_id].presence
+      convo.update!(assigned_user_id: user_id)
+      render json: detail(convo)
+    end
+
+    # PATCH /v1/conversations/:id/status  body: { status, snooze_until? }
+    def status
+      convo = find_convo
+      new_status = params[:status].to_s
+      return render json: { error: "Invalid status." }, status: :unprocessable_entity unless Conversation::STATUSES.include?(new_status)
+
+      attrs = { status: new_status }
+      attrs[:resolved_at] = new_status == "resolved" ? Time.current : nil
+      attrs[:snooze_until] = params[:snooze_until].presence if new_status == "snoozed"
+      convo.update!(attrs)
+      render json: detail(convo)
+    end
+
+    # PATCH /v1/conversations/:id/read — mark everything up to now as read.
+    def read
+      convo = find_convo
+      convo.update!(agent_read_at: Time.current)
+      render json: detail(convo)
+    end
+
+    # AI copilot: draft a reply for the agent to review/edit (NOT auto-sent).
+    def suggest
+      convo = find_convo
+      last_inbound = convo.messages.inbound.order(:created_at).last
+      return render json: { suggestion: nil, reason: "No customer message to reply to yet." } if last_inbound.nil?
+
+      suggestion = Ai::Responder.new(current_workspace).call(contact: convo.contact, inbound_body: last_inbound.body)
+      render json: { suggestion:, reason: suggestion ? nil : "Add a business profile or AI key in Settings to enable suggestions." }
     end
 
     private
 
-    # {{1}} may be blank (falls back to the contact's name); all others must be filled.
-    def missing_variables(template, values)
-      (1...template.variable_count).select { |i| values[i].to_s.strip.empty? }.map { |i| "{{#{i + 1}}}" }
+    def find_convo
+      current_workspace.conversations.find(params[:id])
+    end
+
+    def apply_filter(scope, filter)
+      case filter
+      when "mine" then scope.assigned_to(current_user.id).where.not(status: "resolved")
+      when "unassigned" then scope.unassigned.where.not(status: "resolved")
+      when "open" then scope.where(status: %w[open pending snoozed])
+      when "resolved" then scope.where(status: "resolved")
+      else scope
+      end
+    end
+
+    def filter_counts
+      base = current_workspace.conversations
+      {
+        all: base.count,
+        mine: base.assigned_to(current_user.id).where.not(status: "resolved").count,
+        unassigned: base.unassigned.where.not(status: "resolved").count,
+        open: base.where(status: %w[open pending snoozed]).count,
+        resolved: base.where(status: "resolved").count
+      }
+    end
+
+    def summary(convo)
+      last = convo.contact.messages.max_by(&:created_at)
+      {
+        id: convo.id, contact_id: convo.contact_id, name: convo.contact.name, wa_id: convo.contact.wa_id,
+        status: convo.effective_status, assigned_user: convo.assigned_user&.slice(:id, :name),
+        window_open: convo.window_open?, unread_count: convo.unread_count,
+        last_message_at: last&.created_at, last_message: last&.body,
+        last_direction: last&.direction, opt_in_status: convo.contact.opt_in_status
+      }
+    end
+
+    def detail(convo)
+      convo.as_json(only: %i[id status snooze_until assigned_user_id created_at])
+           .merge(status: convo.effective_status, window_open: convo.window_open?,
+                  assigned_user: convo.assigned_user&.slice(:id, :name))
+    end
+
+    def contact_context(contact)
+      contact.as_json(only: %i[id name wa_id tags opt_in_status opt_in_source opted_in_at last_inbound_at created_at])
+             .merge(
+               window_open: contact.window_open?,
+               message_count: contact.messages.count,
+               first_seen: contact.created_at
+             )
     end
   end
 end
