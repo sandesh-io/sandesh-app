@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_07_17_200000) do
+ActiveRecord::Schema[8.1].define(version: 2026_07_17_210000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -293,6 +293,20 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_17_200000) do
     t.check_constraint "status::text = ANY (ARRAY['queued'::character varying, 'sent'::character varying, 'delivered'::character varying, 'read'::character varying, 'failed'::character varying]::text[])", name: "messages_status_check"
   end
 
+  create_table "segments", force: :cascade do |t|
+    t.datetime "created_at", null: false
+    t.string "name", null: false
+    t.string "status", default: "all", null: false
+    t.string "tags_exclude", default: [], null: false, array: true
+    t.string "tags_include", default: [], null: false, array: true
+    t.datetime "updated_at", null: false
+    t.boolean "window_only", default: false, null: false
+    t.bigint "workspace_id", null: false
+    t.index ["workspace_id", "name"], name: "index_segments_on_workspace_id_and_name", unique: true
+    t.index ["workspace_id"], name: "index_segments_on_workspace_id"
+    t.check_constraint "status::text = ANY (ARRAY['all'::character varying, 'opted_in'::character varying, 'opted_out'::character varying, 'unknown'::character varying]::text[])", name: "segments_status_check"
+  end
+
   create_table "users", force: :cascade do |t|
     t.datetime "created_at", null: false
     t.string "email", null: false
@@ -349,5 +363,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_17_200000) do
   add_foreign_key "messages", "campaigns"
   add_foreign_key "messages", "contacts"
   add_foreign_key "messages", "workspaces"
+  add_foreign_key "segments", "workspaces"
   add_foreign_key "users", "workspaces", on_delete: :cascade
 end

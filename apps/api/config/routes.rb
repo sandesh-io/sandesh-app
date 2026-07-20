@@ -18,8 +18,11 @@ Rails.application.routes.draw do
     post "invite/:token/accept", to: "invitations#accept"
     post "connection/verify", to: "connection#verify"
 
-    resources :contacts, only: %i[index create] do
-      collection { post :import }
+    resources :contacts, only: %i[index show create update destroy] do
+      collection do
+        post :import
+        post :bulk
+      end
       member do
         patch :opt_in
         patch :opt_out
@@ -53,6 +56,7 @@ Rails.application.routes.draw do
       resources :notes, only: :create, controller: "conversation_notes"
     end
     resources :canned_replies, only: %i[index create update destroy]
+    resources :segments, only: %i[index create update destroy]
   end
 
   # Meta webhook: GET = verify handshake, POST = events (unauthenticated by design)

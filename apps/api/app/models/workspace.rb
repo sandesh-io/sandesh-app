@@ -7,6 +7,7 @@ class Workspace < ApplicationRecord
   has_many :message_templates, dependent: :destroy
   has_many :campaigns, dependent: :destroy
   has_many :messages, dependent: :destroy
+  has_many :segments, dependent: :destroy
 
   MODES = %w[mock live].freeze
   QUALITY_RATINGS = %w[GREEN YELLOW RED].freeze
