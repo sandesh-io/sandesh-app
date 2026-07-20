@@ -1,9 +1,38 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { api } from "@/lib/api";
-import { Badge, Button, Card, ErrorRetry, Field, PageHeader, PageSkeleton, TextArea, TextInput } from "@/components/ui";
-import { AutoReplyRule, Settings } from "@/lib/types";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
+import { api, clearSession } from "@/lib/api";
+import {
+  Badge,
+  Button,
+  Card,
+  ConfirmDialog,
+  ErrorRetry,
+  Field,
+  Modal,
+  PageHeader,
+  PageSkeleton,
+  Select,
+  Skeleton,
+  TextArea,
+  TextInput,
+  useToast,
+} from "@/components/ui";
+import { Account, AutoReplyRule, PendingInvite, Settings, TeamMember, WorkspaceInfo } from "@/lib/types";
+
+/* ─── section registry ──────────────────────────────────────────────────── */
+
+type SectionId = "account" | "workspace" | "whatsapp" | "automation" | "team" | "danger";
+
+const SECTIONS: { id: SectionId; label: string; blurb: string; danger?: boolean }[] = [
+  { id: "account", label: "Account", blurb: "Your name, sign-in email and password." },
+  { id: "workspace", label: "Workspace", blurb: "The business identity behind this account." },
+  { id: "whatsapp", label: "WhatsApp", blurb: "Your connection to the WhatsApp Business Platform." },
+  { id: "automation", label: "Automation", blurb: "Auto-reply to incoming customer messages." },
+  { id: "team", label: "Team", blurb: "People who can sign into this workspace." },
+  { id: "danger", label: "Danger zone", blurb: "Irreversible actions for this workspace.", danger: true },
+];
 
 interface ConnectionResult {
   ok: boolean;
@@ -14,238 +43,963 @@ interface ConnectionResult {
   token_expired?: boolean;
 }
 
+interface MeResponse {
+  user: Account;
+  workspace: { id: number; name: string; mode: "mock" | "live" };
+}
+
+function formatDate(iso: string): string {
+  return new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+}
+
+/* ─── page shell ────────────────────────────────────────────────────────── */
+
 export default function SettingsPage() {
+  const [active, setActive] = useState<SectionId>("account");
+
   const [settings, setSettings] = useState<Settings | null>(null);
+  const [account, setAccount] = useState<Account | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [testing, setTesting] = useState(false);
-  const [testResult, setTestResult] = useState<ConnectionResult | null>(null);
-
-  // auto-reply form
-  const [arEnabled, setArEnabled] = useState(false);
-  const [profile, setProfile] = useState("");
-  const [rules, setRules] = useState<AutoReplyRule[]>([]);
-  const [saving, setSaving] = useState(false);
-  const [saveMsg, setSaveMsg] = useState<string | null>(null);
-
-  async function saveAutoReply() {
-    setSaving(true);
-    setSaveMsg(null);
-    try {
-      const updated = await api<Settings>("/v1/settings", {
-        method: "PATCH",
-        body: JSON.stringify({
-          auto_reply_enabled: arEnabled,
-          business_profile: profile,
-          auto_reply_rules: rules,
-        }),
-      });
-      setSettings(updated);
-      setRules(updated.auto_reply_rules);
-      setSaveMsg("Saved.");
-    } catch (e) {
-      setSaveMsg(e instanceof Error ? e.message : "Save failed.");
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  async function testConnection() {
-    setTesting(true);
-    setTestResult(null);
-    try {
-      setTestResult(await api<ConnectionResult>("/v1/connection/verify", { method: "POST" }));
-    } catch (e) {
-      setTestResult({ ok: false, detail: e instanceof Error ? e.message : "Test failed." });
-    } finally {
-      setTesting(false);
-    }
-  }
 
   const load = useCallback(() => {
     setError(null);
-    api<Settings>("/v1/settings")
-      .then((s) => {
+    Promise.all([api<Settings>("/v1/settings"), api<MeResponse>("/v1/auth/me")])
+      .then(([s, me]) => {
         setSettings(s);
-        setArEnabled(s.auto_reply_enabled);
-        setProfile(s.business_profile);
-        setRules(s.auto_reply_rules);
+        setAccount(me.user);
       })
-      .catch((e) => setError(e.message));
+      .catch((e) => setError(e instanceof Error ? e.message : "Couldn't load settings."));
   }, []);
 
   useEffect(load, [load]);
 
   if (error) return <ErrorRetry message={error} onRetry={load} />;
-  if (!settings) return <PageSkeleton />;
+  if (!settings || !account) return <PageSkeleton />;
 
   return (
     <div className="animate-fade-in">
-      <PageHeader title="Settings" subtitle="Connection to the WhatsApp Business Platform (Meta Cloud API)." />
+      <PageHeader title="Settings" subtitle="Manage your account, workspace and the WhatsApp connection that powers Sandesh." />
 
-      <div className="grid gap-6 lg:grid-cols-2">
-        <Card>
-          <div className="mb-4 flex items-center justify-between">
-            <h2 className="text-lg text-ink">Connection</h2>
-            {settings.mode === "live" ? (
-              <Badge variant="success">● Live</Badge>
-            ) : (
-              <Badge variant="warning">● Mock mode</Badge>
-            )}
-          </div>
-          <dl className="space-y-4 text-sm">
-            <div className="flex items-center justify-between gap-4">
-              <dt className="text-ink-secondary">Phone number ID</dt>
-              <dd className="tabular font-mono text-xs font-medium">{settings.phone_number_id || "—"}</dd>
-            </div>
-            <div className="flex items-center justify-between gap-4">
-              <dt className="text-ink-secondary">WABA ID</dt>
-              <dd className="tabular font-mono text-xs font-medium">{settings.waba_id || "—"}</dd>
-            </div>
-            <div className="flex items-center justify-between gap-4">
-              <dt className="text-ink-secondary">Access token</dt>
-              <dd>{settings.has_token ? <Badge variant="success">Configured</Badge> : <Badge variant="default">Not set</Badge>}</dd>
-            </div>
-            <div className="flex items-center justify-between gap-4">
-              <dt className="text-ink-secondary">Quality rating</dt>
-              <dd>
-                <Badge variant={settings.quality_rating === "GREEN" ? "success" : settings.quality_rating === "YELLOW" ? "warning" : "danger"}>
-                  ● {settings.quality_rating}
-                </Badge>
-              </dd>
-            </div>
-            <div className="flex items-center justify-between gap-4">
-              <dt className="text-ink-secondary">Messaging limit</dt>
-              <dd className="font-medium">{settings.messaging_tier}</dd>
-            </div>
-          </dl>
-
-          <div className="mt-6 border-t border-line pt-4">
-            <Button onClick={testConnection} loading={testing}>Test connection</Button>
-            {testResult && (
-              <div className={`mt-3 rounded-2xl px-3 py-2 text-sm ${testResult.ok ? "bg-success-soft text-success" : "bg-warning-soft text-warning"}`} role="status">
-                {testResult.ok ? (
-                  <>Connected — {testResult.name} ({testResult.phone}), quality {testResult.quality_rating}</>
-                ) : (
-                  <>
-                    {testResult.detail}
-                    {testResult.token_expired && <span className="mt-1 block text-xs">Token expired — grab a fresh one from Meta's API Setup page, update apps/api/.env, restart the API.</span>}
-                  </>
-                )}
-              </div>
-            )}
-          </div>
-        </Card>
-
-        <Card>
-          <h2 className="mb-4 text-lg text-ink">Go live in four steps</h2>
-          <ol className="list-decimal space-y-3 pl-5 text-sm leading-relaxed text-ink-secondary">
-            <li>
-              Create a Meta app at <span className="font-medium text-ink">developers.facebook.com</span> and add the
-              WhatsApp product — you get a <span className="font-medium text-ink">free test number</span> that can message
-              5 verified numbers immediately.
-            </li>
-            <li>
-              Copy the access token, phone number ID and WABA ID into{" "}
-              <code className="rounded-md bg-subtle px-1.5 py-0.5 font-mono text-xs">apps/api/.env</code>{" "}
-              (see <code className="rounded-md bg-subtle px-1.5 py-0.5 font-mono text-xs">.env.example</code>), restart the API.
-            </li>
-            <li>
-              Point the app&apos;s webhook to <code className="rounded-md bg-subtle px-1.5 py-0.5 font-mono text-xs">/webhooks/whatsapp</code> on
-              the API via an ngrok tunnel, using your verify token — delivery receipts and replies start flowing.
-            </li>
-            <li>
-              For production: verify the business in Business Manager, register a real number, and submit real
-              templates for review.
-            </li>
-          </ol>
-          <p className="mt-5 border-t border-line pt-4 text-xs leading-relaxed text-ink-muted">
-            Mock mode simulates sends, delivery receipts, reads, and replies through the exact same code paths —
-            everything here works identically once live credentials are in place.
-          </p>
-        </Card>
-
-        <Card className="lg:col-span-2">
-          <div className="mb-1 flex items-center justify-between">
-            <h2 className="text-lg text-ink">Auto-reply</h2>
-            <div className="flex items-center gap-3">
-              {settings.ai_configured ? (
-                <Badge variant="success">AI connected</Badge>
-              ) : (
-                <Badge variant="default">Rules only — no AI key</Badge>
-              )}
-              <label className="flex min-h-[44px] cursor-pointer items-center gap-2 text-sm text-ink">
-                <input
-                  type="checkbox"
-                  checked={arEnabled}
-                  onChange={(e) => setArEnabled(e.target.checked)}
-                  className="size-4 accent-[var(--pink)]"
-                />
-                Enabled
-              </label>
-            </div>
-          </div>
-          <p className="mb-5 text-sm text-ink-muted">
-            Replies to incoming customer messages automatically — in the customer&apos;s own language (Nepali,
-            romanized, or English). Keyword rules answer first; the AI handles the rest using your business
-            profile, and hands anything it can&apos;t answer to you. Replies inside the 24-hour window cost nothing.
-          </p>
-
-          <div className="grid gap-6 lg:grid-cols-2">
-            <Field
-              label="Business profile — what the bot knows"
-              hint="Products, prices, delivery, opening hours, policies. The bot answers ONLY from this — it never invents details."
-            >
-              <TextArea
-                value={profile}
-                onChange={(e) => setProfile(e.target.value)}
-                placeholder={"We sell handmade pashmina shawls.\nPrices: small $49, large $79.\nFree delivery in Sydney metro, 2-3 days.\nOpen Mon-Sat 9-6."}
-                className="min-h-[160px]"
-              />
-            </Field>
-
-            <div>
-              <p className="mb-1.5 text-sm font-medium text-ink">Keyword rules (answered instantly, no AI)</p>
-              <div className="space-y-2">
-                {rules.map((r, i) => (
-                  <div key={i} className="flex flex-wrap items-center gap-2">
-                    <TextInput
-                      value={r.keywords.join(", ")}
-                      onChange={(e) =>
-                        setRules((rs) => rs.map((x, j) => (j === i ? { ...x, keywords: e.target.value.split(",").map((k) => k.trim()) } : x)))
-                      }
-                      placeholder="price, cost"
-                      aria-label={`Rule ${i + 1} keywords`}
-                      className="max-w-[160px]"
+      <div className="grid gap-6 lg:grid-cols-[220px_minmax(0,1fr)]">
+        {/* Sub-nav — vertical on desktop, horizontal scroll on mobile */}
+        <nav aria-label="Settings sections" className="lg:sticky lg:top-3 lg:self-start">
+          <ul className="-mx-1 flex gap-1 overflow-x-auto pb-1 lg:mx-0 lg:flex-col lg:overflow-visible lg:pb-0">
+            {SECTIONS.map((s) => {
+              const on = s.id === active;
+              const activeCls = s.danger ? "bg-danger font-semibold text-white shadow-candy" : "bg-accent font-semibold text-white shadow-candy";
+              const idleCls = s.danger
+                ? "font-medium text-danger/80 hover:bg-danger-soft hover:text-danger"
+                : "font-medium text-ink-secondary hover:bg-subtle hover:text-ink";
+              return (
+                <li key={s.id} className={`shrink-0 ${s.danger ? "lg:mt-2 lg:border-t lg:border-line lg:pt-2" : ""}`}>
+                  <button
+                    onClick={() => setActive(s.id)}
+                    aria-current={on ? "true" : undefined}
+                    className={`springy flex min-h-[44px] w-full items-center gap-3 whitespace-nowrap rounded-full px-4 py-2.5 text-left text-sm ${on ? activeCls : idleCls}`}
+                  >
+                    <span
+                      aria-hidden
+                      className={`size-1.5 shrink-0 rounded-full ${on ? "bg-white" : s.danger ? "bg-danger/40" : "bg-line-strong"}`}
                     />
-                    <TextInput
-                      value={r.reply}
-                      onChange={(e) => setRules((rs) => rs.map((x, j) => (j === i ? { ...x, reply: e.target.value } : x)))}
-                      placeholder="Reply text…"
-                      aria-label={`Rule ${i + 1} reply`}
-                      className="flex-1"
-                    />
-                    <button
-                      onClick={() => setRules((rs) => rs.filter((_, j) => j !== i))}
-                      className="readout min-h-[32px] rounded-full px-2.5 text-ink-muted transition-colors duration-150 hover:bg-hovered hover:text-danger"
-                      aria-label={`Remove rule ${i + 1}`}
-                    >
-                      Remove
-                    </button>
-                  </div>
-                ))}
-                <Button variant="ghost" onClick={() => setRules((rs) => [...rs, { keywords: [], reply: "" }])}>
-                  + Add rule
-                </Button>
-              </div>
-            </div>
-          </div>
+                    {s.label}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </nav>
 
-          <div className="mt-5 flex items-center gap-3 border-t border-line pt-4">
-            <Button variant="primary" onClick={saveAutoReply} loading={saving}>Save auto-reply settings</Button>
-            {saveMsg && <span role="status" className={`text-sm ${saveMsg === "Saved." ? "text-success" : "text-danger"}`}>{saveMsg}</span>}
-          </div>
-        </Card>
+        {/* Active section */}
+        <div className="min-w-0">
+          {active === "account" && <AccountSection account={account} onUpdated={setAccount} />}
+          {active === "workspace" && <WorkspaceSection role={account.role} />}
+          {active === "whatsapp" && <WhatsappSection settings={settings} onQuality={(q) => setSettings({ ...settings, quality_rating: q })} />}
+          {active === "automation" && <AutomationSection settings={settings} onSaved={setSettings} />}
+          {active === "team" && <TeamSection role={account.role} />}
+          {active === "danger" && <DangerSection role={account.role} />}
+        </div>
       </div>
     </div>
+  );
+}
+
+/* ─── section header ────────────────────────────────────────────────────── */
+
+function SectionHeading({ title, description }: { title: string; description: string }) {
+  return (
+    <div className="mb-5">
+      <h2 className="font-[family-name:var(--font-display)] text-xl font-bold text-ink">{title}</h2>
+      <p className="mt-1 max-w-prose text-sm leading-relaxed text-ink-secondary">{description}</p>
+    </div>
+  );
+}
+
+function KeyValue({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="flex items-center justify-between gap-4 border-b border-line py-3 last:border-0">
+      <dt className="text-sm text-ink-secondary">{label}</dt>
+      <dd className="text-right text-sm font-medium text-ink">{children}</dd>
+    </div>
+  );
+}
+
+/* ─── Account ───────────────────────────────────────────────────────────── */
+
+function AccountSection({ account, onUpdated }: { account: Account; onUpdated: (a: Account) => void }) {
+  const toast = useToast();
+  const [name, setName] = useState(account.name);
+  const [email, setEmail] = useState(account.email);
+  const [savingProfile, setSavingProfile] = useState(false);
+
+  const [current, setCurrent] = useState("");
+  const [next, setNext] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [savingPw, setSavingPw] = useState(false);
+  const [pwError, setPwError] = useState<string | null>(null);
+
+  const profileDirty = name.trim() !== account.name || email.trim() !== account.email;
+
+  async function saveProfile() {
+    if (!name.trim()) {
+      toast.show("error", "Name can't be empty.");
+      return;
+    }
+    setSavingProfile(true);
+    try {
+      const updated = await api<Account>("/v1/account", {
+        method: "PATCH",
+        body: JSON.stringify({ name: name.trim(), email: email.trim() }),
+      });
+      onUpdated(updated);
+      toast.show("success", "Profile updated.");
+    } catch (e) {
+      toast.show("error", e instanceof Error ? e.message : "Couldn't save.");
+    } finally {
+      setSavingProfile(false);
+    }
+  }
+
+  async function changePassword(e: React.FormEvent) {
+    e.preventDefault();
+    setPwError(null);
+    if (next.length < 8) return setPwError("New password must be at least 8 characters.");
+    if (next !== confirm) return setPwError("New password and confirmation don't match.");
+    setSavingPw(true);
+    try {
+      await api<Account>("/v1/account", {
+        method: "PATCH",
+        body: JSON.stringify({ current_password: current, password: next }),
+      });
+      setCurrent("");
+      setNext("");
+      setConfirm("");
+      toast.show("success", "Password changed.");
+    } catch (err) {
+      setPwError(err instanceof Error ? err.message : "Couldn't change password.");
+    } finally {
+      setSavingPw(false);
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      <Card>
+        <SectionHeading title="Your profile" description="How you appear inside Sandesh, and the email you sign in with." />
+        <div className="flex items-center gap-4 rounded-2xl bg-subtle px-4 py-3">
+          <Avatar name={account.name} />
+          <div className="min-w-0">
+            <p className="truncate font-semibold text-ink">{account.name}</p>
+            <p className="truncate text-sm text-ink-muted">{account.email}</p>
+          </div>
+          <span className="ml-auto">
+            <Badge variant={account.role === "owner" ? "accent" : "default"}>{account.role}</Badge>
+          </span>
+        </div>
+
+        <div className="mt-5 grid gap-4 sm:grid-cols-2">
+          <Field label="Full name">
+            <TextInput value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" />
+          </Field>
+          <Field label="Email" hint="You'll sign in with this address.">
+            <TextInput type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" />
+          </Field>
+        </div>
+        <div className="mt-5 flex items-center gap-3 border-t border-line pt-4">
+          <Button variant="primary" onClick={saveProfile} loading={savingProfile} disabled={!profileDirty}>
+            Save changes
+          </Button>
+          {!profileDirty && <span className="text-xs text-ink-muted">No changes to save.</span>}
+        </div>
+      </Card>
+
+      <Card>
+        <SectionHeading title="Password" description="Use at least 8 characters. You'll need your current password to set a new one." />
+        <form onSubmit={changePassword} className="grid gap-4 sm:grid-cols-2">
+          <div className="sm:col-span-2 sm:max-w-sm">
+            <Field label="Current password">
+              <TextInput type="password" value={current} onChange={(e) => setCurrent(e.target.value)} autoComplete="current-password" />
+            </Field>
+          </div>
+          <Field label="New password">
+            <TextInput type="password" value={next} onChange={(e) => setNext(e.target.value)} autoComplete="new-password" />
+          </Field>
+          <Field label="Confirm new password">
+            <TextInput type="password" value={confirm} onChange={(e) => setConfirm(e.target.value)} autoComplete="new-password" />
+          </Field>
+          {pwError && (
+            <p role="alert" className="sm:col-span-2 rounded-2xl bg-danger-soft px-3 py-2 text-sm font-medium text-danger">
+              {pwError}
+            </p>
+          )}
+          <div className="sm:col-span-2 border-t border-line pt-4">
+            <Button type="submit" variant="primary" loading={savingPw} disabled={!current || !next || !confirm}>
+              Update password
+            </Button>
+          </div>
+        </form>
+      </Card>
+    </div>
+  );
+}
+
+/* ─── Workspace ─────────────────────────────────────────────────────────── */
+
+function WorkspaceSection({ role }: { role: Account["role"] }) {
+  const toast = useToast();
+  const [ws, setWs] = useState<WorkspaceInfo | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [name, setName] = useState("");
+  const [saving, setSaving] = useState(false);
+  const isOwner = role === "owner";
+
+  const load = useCallback(() => {
+    setError(null);
+    api<WorkspaceInfo>("/v1/workspace")
+      .then((w) => {
+        setWs(w);
+        setName(w.name);
+      })
+      .catch((e) => setError(e instanceof Error ? e.message : "Couldn't load workspace."));
+  }, []);
+  useEffect(load, [load]);
+
+  async function save() {
+    if (!name.trim()) return toast.show("error", "Workspace name can't be empty.");
+    setSaving(true);
+    try {
+      const updated = await api<WorkspaceInfo>("/v1/workspace", {
+        method: "PATCH",
+        body: JSON.stringify({ name: name.trim() }),
+      });
+      setWs(updated);
+      toast.show("success", "Workspace saved.");
+    } catch (e) {
+      toast.show("error", e instanceof Error ? e.message : "Couldn't save.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  if (error) return <ErrorRetry message={error} onRetry={load} />;
+  if (!ws) {
+    return (
+      <Card>
+        <Skeleton className="h-6 w-40" />
+        <Skeleton className="mt-4 h-11 w-full" />
+        <Skeleton className="mt-4 h-24 w-full" />
+      </Card>
+    );
+  }
+
+  const dirty = name.trim() !== ws.name;
+
+  return (
+    <Card>
+      <SectionHeading title="Workspace" description="This is the business customers see as the sender. It appears on receipts and your WhatsApp profile." />
+
+      <Field label="Business name" hint={isOwner ? "Shown to your team and on billing." : "Only the workspace owner can change this."}>
+        <TextInput value={name} onChange={(e) => setName(e.target.value)} disabled={!isOwner} />
+      </Field>
+
+      <dl className="mt-6">
+        <KeyValue label="Mode">
+          {ws.mode === "live" ? <Badge variant="success">● Live · Meta Cloud API</Badge> : <Badge variant="warning">● Mock · no Meta account</Badge>}
+        </KeyValue>
+        <KeyValue label="Members">
+          {ws.member_count} {ws.member_count === 1 ? "person" : "people"}
+        </KeyValue>
+        <KeyValue label="Created">{formatDate(ws.created_at)}</KeyValue>
+        <KeyValue label="Workspace ID">
+          <span className="tabular font-mono text-xs">#{ws.id}</span>
+        </KeyValue>
+      </dl>
+
+      {isOwner && (
+        <div className="mt-5 flex items-center gap-3 border-t border-line pt-4">
+          <Button variant="primary" onClick={save} loading={saving} disabled={!dirty}>
+            Save workspace
+          </Button>
+          {!dirty && <span className="text-xs text-ink-muted">No changes to save.</span>}
+        </div>
+      )}
+    </Card>
+  );
+}
+
+/* ─── WhatsApp connection ───────────────────────────────────────────────── */
+
+function WhatsappSection({ settings, onQuality }: { settings: Settings; onQuality: (q: Settings["quality_rating"]) => void }) {
+  const [testing, setTesting] = useState(false);
+  const [result, setResult] = useState<ConnectionResult | null>(null);
+
+  async function testConnection() {
+    setTesting(true);
+    setResult(null);
+    try {
+      const r = await api<ConnectionResult>("/v1/connection/verify", { method: "POST" });
+      setResult(r);
+      if (r.ok && r.quality_rating && ["GREEN", "YELLOW", "RED"].includes(r.quality_rating)) {
+        onQuality(r.quality_rating as Settings["quality_rating"]);
+      }
+    } catch (e) {
+      setResult({ ok: false, detail: e instanceof Error ? e.message : "Test failed." });
+    } finally {
+      setTesting(false);
+    }
+  }
+
+  const qualityVariant = settings.quality_rating === "GREEN" ? "success" : settings.quality_rating === "YELLOW" ? "warning" : "danger";
+
+  return (
+    <div className="space-y-6">
+      <Card>
+        <div className="mb-5 flex items-start justify-between gap-4">
+          <SectionHeading title="Connection" description="Live status of your link to the WhatsApp Business Platform (Meta Cloud API)." />
+          {settings.mode === "live" ? <Badge variant="success">● Live</Badge> : <Badge variant="warning">● Mock mode</Badge>}
+        </div>
+
+        <dl>
+          <KeyValue label="Phone number ID">
+            <span className="tabular font-mono text-xs">{settings.phone_number_id || "—"}</span>
+          </KeyValue>
+          <KeyValue label="WABA ID">
+            <span className="tabular font-mono text-xs">{settings.waba_id || "—"}</span>
+          </KeyValue>
+          <KeyValue label="Access token">
+            {settings.has_token ? <Badge variant="success">Configured</Badge> : <Badge variant="default">Not set</Badge>}
+          </KeyValue>
+          <KeyValue label="Quality rating">
+            <Badge variant={qualityVariant}>● {settings.quality_rating}</Badge>
+          </KeyValue>
+          <KeyValue label="Messaging limit">{settings.messaging_tier}</KeyValue>
+        </dl>
+
+        <div className="mt-5 border-t border-line pt-4">
+          <Button onClick={testConnection} loading={testing}>
+            Test connection
+          </Button>
+          {result && (
+            <div
+              className={`mt-3 rounded-2xl px-4 py-3 text-sm ${result.ok ? "bg-success-soft text-success" : "bg-warning-soft text-warning"}`}
+              role="status"
+            >
+              {result.ok ? (
+                <>
+                  Connected — {result.name} ({result.phone}), quality {result.quality_rating}
+                </>
+              ) : (
+                <>
+                  {result.detail}
+                  {result.token_expired && (
+                    <span className="mt-1 block text-xs">
+                      Token expired — grab a fresh one from Meta&apos;s API Setup page, update{" "}
+                      <code className="rounded-md bg-card/60 px-1 py-0.5 font-mono text-xs">apps/api/.env</code>, restart the API.
+                    </span>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+        </div>
+      </Card>
+
+      <Card>
+        <SectionHeading title="Go live in four steps" description="Mock mode simulates every send, receipt and reply through the same code paths — flip to live when these are done." />
+        <ol className="list-none space-y-4">
+          {GO_LIVE_STEPS.map((step, i) => (
+            <li key={i} className="flex gap-3.5">
+              <span
+                aria-hidden
+                className="readout mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-full bg-accent-soft text-accent-strong"
+              >
+                {i + 1}
+              </span>
+              <p className="text-sm leading-relaxed text-ink-secondary">{step}</p>
+            </li>
+          ))}
+        </ol>
+      </Card>
+    </div>
+  );
+}
+
+const GO_LIVE_STEPS: React.ReactNode[] = [
+  <>
+    Create a Meta app at <span className="font-medium text-ink">developers.facebook.com</span> and add the WhatsApp product — you get a{" "}
+    <span className="font-medium text-ink">free test number</span> that can message 5 verified numbers immediately.
+  </>,
+  <>
+    Copy the access token, phone number ID and WABA ID into{" "}
+    <code className="rounded-md bg-subtle px-1.5 py-0.5 font-mono text-xs">apps/api/.env</code> (see{" "}
+    <code className="rounded-md bg-subtle px-1.5 py-0.5 font-mono text-xs">.env.example</code>), then restart the API.
+  </>,
+  <>
+    Point the app&apos;s webhook to <code className="rounded-md bg-subtle px-1.5 py-0.5 font-mono text-xs">/webhooks/whatsapp</code> via an
+    ngrok tunnel, using your verify token — delivery receipts and replies start flowing.
+  </>,
+  <>For production: verify the business in Business Manager, register a real number, and submit real templates for review.</>,
+];
+
+/* ─── Automation (auto-reply) ───────────────────────────────────────────── */
+
+function AutomationSection({ settings, onSaved }: { settings: Settings; onSaved: (s: Settings) => void }) {
+  const toast = useToast();
+  const [enabled, setEnabled] = useState(settings.auto_reply_enabled);
+  const [profile, setProfile] = useState(settings.business_profile);
+  const [rules, setRules] = useState<AutoReplyRule[]>(settings.auto_reply_rules);
+  const [saving, setSaving] = useState(false);
+
+  async function save() {
+    setSaving(true);
+    try {
+      const updated = await api<Settings>("/v1/settings", {
+        method: "PATCH",
+        body: JSON.stringify({ auto_reply_enabled: enabled, business_profile: profile, auto_reply_rules: rules }),
+      });
+      onSaved(updated);
+      setRules(updated.auto_reply_rules);
+      toast.show("success", "Auto-reply settings saved.");
+    } catch (e) {
+      toast.show("error", e instanceof Error ? e.message : "Save failed.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Card>
+      <div className="mb-5 flex flex-wrap items-start justify-between gap-4">
+        <SectionHeading
+          title="Auto-reply"
+          description="Answers incoming customer messages automatically — in their own language. Keyword rules reply first; the AI handles the rest from your business profile and hands anything it can't answer to you. Replies inside the 24-hour window are free."
+        />
+        <div className="flex shrink-0 items-center gap-3">
+          {settings.ai_configured ? <Badge variant="success">AI connected</Badge> : <Badge variant="default">Rules only</Badge>}
+          <Switch checked={enabled} onChange={setEnabled} label="Enable auto-reply" />
+        </div>
+      </div>
+
+      <div className="grid gap-6 lg:grid-cols-2">
+        <Field
+          label="Business profile — what the bot knows"
+          hint="Products, prices, delivery, opening hours, policies. The bot answers ONLY from this — it never invents details."
+        >
+          <TextArea
+            value={profile}
+            onChange={(e) => setProfile(e.target.value)}
+            placeholder={"We sell handmade pashmina shawls.\nPrices: small $49, large $79.\nFree delivery in Sydney metro, 2-3 days.\nOpen Mon-Sat 9-6."}
+            className="min-h-[180px]"
+          />
+        </Field>
+
+        <div>
+          <p className="mb-1.5 text-sm font-semibold text-ink">Keyword rules</p>
+          <p className="mb-3 text-xs leading-relaxed text-ink-muted">Answered instantly, before the AI — perfect for prices, hours and links.</p>
+          <div className="space-y-2">
+            {rules.length === 0 && (
+              <p className="rounded-2xl border border-dashed border-line-strong bg-subtle/60 px-3 py-3 text-xs text-ink-muted">
+                No keyword rules yet. Add one for your most-asked question.
+              </p>
+            )}
+            {rules.map((r, i) => (
+              <div key={i} className="flex flex-wrap items-center gap-2">
+                <TextInput
+                  value={r.keywords.join(", ")}
+                  onChange={(e) => setRules((rs) => rs.map((x, j) => (j === i ? { ...x, keywords: e.target.value.split(",").map((k) => k.trim()) } : x)))}
+                  placeholder="price, cost"
+                  aria-label={`Rule ${i + 1} keywords`}
+                  className="max-w-[150px]"
+                />
+                <TextInput
+                  value={r.reply}
+                  onChange={(e) => setRules((rs) => rs.map((x, j) => (j === i ? { ...x, reply: e.target.value } : x)))}
+                  placeholder="Reply text…"
+                  aria-label={`Rule ${i + 1} reply`}
+                  className="min-w-[140px] flex-1"
+                />
+                <button
+                  onClick={() => setRules((rs) => rs.filter((_, j) => j !== i))}
+                  className="readout min-h-[36px] rounded-full px-3 text-ink-muted transition-colors duration-150 hover:bg-hovered hover:text-danger"
+                  aria-label={`Remove rule ${i + 1}`}
+                >
+                  Remove
+                </button>
+              </div>
+            ))}
+            <Button variant="ghost" onClick={() => setRules((rs) => [...rs, { keywords: [], reply: "" }])}>
+              + Add rule
+            </Button>
+          </div>
+        </div>
+      </div>
+
+      <div className="mt-6 border-t border-line pt-4">
+        <Button variant="primary" onClick={save} loading={saving}>
+          Save auto-reply settings
+        </Button>
+      </div>
+    </Card>
+  );
+}
+
+/* ─── Team ──────────────────────────────────────────────────────────────── */
+
+function TeamSection({ role }: { role: Account["role"] }) {
+  const toast = useToast();
+  const isOwner = role === "owner";
+  const [members, setMembers] = useState<TeamMember[] | null>(null);
+  const [invites, setInvites] = useState<PendingInvite[]>([]);
+  const [error, setError] = useState<string | null>(null);
+
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const [remove, setRemove] = useState<TeamMember | null>(null);
+  const [removing, setRemoving] = useState(false);
+
+  const load = useCallback(() => {
+    setError(null);
+    const jobs: [Promise<TeamMember[]>, Promise<PendingInvite[]>] = [
+      api<TeamMember[]>("/v1/team"),
+      isOwner ? api<PendingInvite[]>("/v1/invitations") : Promise.resolve([]),
+    ];
+    Promise.all(jobs)
+      .then(([m, i]) => {
+        setMembers(m);
+        setInvites(i);
+      })
+      .catch((e) => setError(e instanceof Error ? e.message : "Couldn't load your team."));
+  }, [isOwner]);
+  useEffect(load, [load]);
+
+  async function changeRole(m: TeamMember, nextRole: string) {
+    try {
+      const updated = await api<TeamMember>(`/v1/team/${m.id}`, { method: "PATCH", body: JSON.stringify({ role: nextRole }) });
+      setMembers((ms) => ms?.map((x) => (x.id === updated.id ? updated : x)) ?? null);
+      toast.show("success", `${updated.name} is now ${updated.role}.`);
+    } catch (e) {
+      toast.show("error", e instanceof Error ? e.message : "Couldn't change role.");
+    }
+  }
+
+  async function confirmRemove() {
+    if (!remove) return;
+    setRemoving(true);
+    try {
+      await api(`/v1/team/${remove.id}`, { method: "DELETE" });
+      setMembers((ms) => ms?.filter((x) => x.id !== remove.id) ?? null);
+      toast.show("success", `${remove.name} removed.`);
+      setRemove(null);
+    } catch (e) {
+      toast.show("error", e instanceof Error ? e.message : "Couldn't remove member.");
+    } finally {
+      setRemoving(false);
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      <Card>
+        <div className="mb-5 flex flex-wrap items-start justify-between gap-4">
+          <SectionHeading title="Team" description="Everyone who can sign into this workspace and act on your customers' behalf." />
+          {isOwner ? (
+            <Button variant="primary" onClick={() => setInviteOpen(true)}>
+              Invite member
+            </Button>
+          ) : (
+            <Button variant="secondary" disabled title="Only the workspace owner can invite people.">
+              Invite member
+            </Button>
+          )}
+        </div>
+
+        {error ? (
+          <ErrorRetry message={error} onRetry={load} />
+        ) : !members ? (
+          <div className="space-y-2" role="status" aria-label="Loading team">
+            {[0, 1].map((i) => (
+              <Skeleton key={i} className="h-16 w-full" />
+            ))}
+          </div>
+        ) : (
+          <ul className="divide-y divide-line">
+            {members.map((m) => (
+              <li key={m.id} className="flex flex-wrap items-center gap-3.5 py-3">
+                <Avatar name={m.name} />
+                <div className="min-w-0 flex-1">
+                  <p className="flex items-center gap-2 font-semibold text-ink">
+                    <span className="truncate">{m.name}</span>
+                    {m.is_you && <span className="readout rounded-full bg-accent-soft px-1.5 py-0.5 text-accent-strong">You</span>}
+                  </p>
+                  <p className="truncate text-sm text-ink-muted">{m.email}</p>
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  {isOwner ? (
+                    <>
+                      <label className="sr-only" htmlFor={`role-${m.id}`}>
+                        Role for {m.name}
+                      </label>
+                      <div className="w-[116px]">
+                        <Select id={`role-${m.id}`} value={m.role} onChange={(e) => changeRole(m, e.target.value)}>
+                          <option value="member">member</option>
+                          <option value="owner">owner</option>
+                        </Select>
+                      </div>
+                      {!m.is_you && (
+                        <button
+                          onClick={() => setRemove(m)}
+                          className="readout min-h-[36px] rounded-full px-3 text-ink-muted transition-colors duration-150 hover:bg-hovered hover:text-danger"
+                          aria-label={`Remove ${m.name}`}
+                        >
+                          Remove
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    <Badge variant={m.role === "owner" ? "accent" : "default"}>{m.role}</Badge>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
+
+      {isOwner && (
+        <Card>
+          <SectionHeading title="Pending invitations" description="Share the invite link with your teammate — they set their own name and password to join. Links expire after 7 days." />
+          {invites.length === 0 ? (
+            <p className="rounded-2xl border border-dashed border-line-strong bg-subtle/60 px-4 py-6 text-center text-sm text-ink-muted">
+              No pending invitations. Use <span className="font-semibold text-ink">Invite member</span> to add someone.
+            </p>
+          ) : (
+            <ul className="divide-y divide-line">
+              {invites.map((inv) => (
+                <InviteRow
+                  key={inv.id}
+                  invite={inv}
+                  onRevoke={() => setInvites((xs) => xs.filter((x) => x.id !== inv.id))}
+                />
+              ))}
+            </ul>
+          )}
+        </Card>
+      )}
+
+      <InviteModal
+        open={inviteOpen}
+        onClose={() => setInviteOpen(false)}
+        onCreated={(inv) => {
+          setInvites((xs) => [inv, ...xs]);
+          setInviteOpen(false);
+        }}
+      />
+
+      <ConfirmDialog
+        open={!!remove}
+        onClose={() => setRemove(null)}
+        onConfirm={confirmRemove}
+        loading={removing}
+        title="Remove member?"
+        confirmLabel="Remove"
+        message={
+          <>
+            <span className="font-semibold text-ink">{remove?.name}</span> will lose access to this workspace immediately. You can invite them
+            again later.
+          </>
+        }
+      />
+    </div>
+  );
+}
+
+function InviteRow({ invite, onRevoke }: { invite: PendingInvite; onRevoke: () => void }) {
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+
+  function copyLink() {
+    const url = `${window.location.origin}/join/${invite.token}`;
+    navigator.clipboard.writeText(url).then(
+      () => toast.show("success", "Invite link copied."),
+      () => toast.show("error", "Couldn't copy — copy it manually from the address bar."),
+    );
+  }
+
+  async function revoke() {
+    setBusy(true);
+    try {
+      await api(`/v1/invitations/${invite.id}`, { method: "DELETE" });
+      toast.show("success", "Invitation revoked.");
+      onRevoke();
+    } catch (e) {
+      toast.show("error", e instanceof Error ? e.message : "Couldn't revoke.");
+      setBusy(false);
+    }
+  }
+
+  return (
+    <li className="flex flex-wrap items-center gap-3 py-3">
+      <span aria-hidden className="flex size-10 shrink-0 items-center justify-center rounded-full border-2 border-dashed border-line-strong text-ink-muted">
+        <svg viewBox="0 0 20 20" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M3 6l7 5 7-5M3 5h14v10H3z" />
+        </svg>
+      </span>
+      <div className="min-w-0 flex-1">
+        <p className="truncate font-semibold text-ink">{invite.email}</p>
+        <p className="text-xs text-ink-muted">
+          <Badge variant={invite.role === "owner" ? "accent" : "default"}>{invite.role}</Badge>{" "}
+          <span className="ml-1">expires {formatDate(invite.expires_at)}</span>
+        </p>
+      </div>
+      <div className="flex shrink-0 items-center gap-2">
+        <Button variant="secondary" onClick={copyLink}>
+          Copy link
+        </Button>
+        <button
+          onClick={revoke}
+          disabled={busy}
+          className="readout min-h-[36px] rounded-full px-3 text-ink-muted transition-colors duration-150 hover:bg-hovered hover:text-danger disabled:opacity-50"
+        >
+          Revoke
+        </button>
+      </div>
+    </li>
+  );
+}
+
+function InviteModal({ open, onClose, onCreated }: { open: boolean; onClose: () => void; onCreated: (inv: PendingInvite) => void }) {
+  const toast = useToast();
+  const [email, setEmail] = useState("");
+  const [role, setRole] = useState<"member" | "owner">("member");
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setEmail("");
+      setRole("member");
+      setError(null);
+    }
+  }, [open]);
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim())) return setError("Enter a valid email address.");
+    setSubmitting(true);
+    try {
+      const inv = await api<PendingInvite>("/v1/invitations", {
+        method: "POST",
+        body: JSON.stringify({ email: email.trim(), role }),
+      });
+      toast.show("success", "Invitation created — copy the link to share.");
+      onCreated(inv);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Couldn't create invitation.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <Modal open={open} onClose={onClose} title="Invite a teammate" description="They'll get a link to set their own password and join this workspace.">
+      <form onSubmit={submit} className="space-y-4">
+        <Field label="Email">
+          <TextInput type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="teammate@business.com" autoFocus autoComplete="off" />
+        </Field>
+        <Field label="Role" hint="Owners can manage the team, billing and the WhatsApp connection. Members can't.">
+          <Select value={role} onChange={(e) => setRole(e.target.value as "member" | "owner")}>
+            <option value="member">Member</option>
+            <option value="owner">Owner</option>
+          </Select>
+        </Field>
+        {error && (
+          <p role="alert" className="rounded-2xl bg-danger-soft px-3 py-2 text-sm font-medium text-danger">
+            {error}
+          </p>
+        )}
+        <div className="flex justify-end gap-2 pt-2">
+          <Button type="button" variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" variant="primary" loading={submitting} disabled={!email.trim()}>
+            Create invite
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+/* ─── Danger zone ───────────────────────────────────────────────────────── */
+
+function DangerSection({ role }: { role: Account["role"] }) {
+  const router = useRouter();
+  const toast = useToast();
+  const isOwner = role === "owner";
+  const [ws, setWs] = useState<WorkspaceInfo | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
+  const [confirmText, setConfirmText] = useState("");
+  const [deleting, setDeleting] = useState(false);
+  const [leaveOpen, setLeaveOpen] = useState(false);
+  const [leaving, setLeaving] = useState(false);
+
+  const load = useCallback(() => {
+    setError(null);
+    api<WorkspaceInfo>("/v1/workspace")
+      .then(setWs)
+      .catch((e) => setError(e instanceof Error ? e.message : "Couldn't load workspace."));
+  }, []);
+  useEffect(load, [load]);
+
+  async function del() {
+    if (!ws) return;
+    setDeleting(true);
+    try {
+      await api("/v1/workspace", { method: "DELETE", body: JSON.stringify({ confirm: confirmText }) });
+      clearSession();
+      router.replace("/login");
+    } catch (e) {
+      toast.show("error", e instanceof Error ? e.message : "Couldn't delete workspace.");
+      setDeleting(false);
+    }
+  }
+
+  async function leave() {
+    setLeaving(true);
+    try {
+      await api("/v1/team/leave", { method: "POST" });
+      clearSession();
+      router.replace("/login");
+    } catch (e) {
+      toast.show("error", e instanceof Error ? e.message : "Couldn't leave workspace.");
+      setLeaving(false);
+      setLeaveOpen(false);
+    }
+  }
+
+  if (error) return <ErrorRetry message={error} onRetry={load} />;
+
+  return (
+    <Card className="border-danger/25">
+      <SectionHeading title="Danger zone" description="These actions are permanent and cannot be undone. Proceed with care." />
+
+      <div className="space-y-3">
+        {/* Leave — available to everyone */}
+        <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-line-strong bg-subtle/60 px-4 py-4">
+          <div className="min-w-0">
+            <p className="font-semibold text-ink">Leave this workspace</p>
+            <p className="mt-0.5 max-w-prose text-sm text-ink-secondary">
+              Removes your own access. {isOwner ? "As an owner, you'll need to make someone else an owner first." : "You'll need a new invite to return."}
+            </p>
+          </div>
+          <Button variant="secondary" onClick={() => setLeaveOpen(true)}>
+            Leave workspace
+          </Button>
+        </div>
+
+        {/* Delete — owner only */}
+        {isOwner && (
+          <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-danger/25 bg-danger-soft/50 px-4 py-4">
+            <div className="min-w-0">
+              <p className="font-semibold text-ink">Delete this workspace</p>
+              <p className="mt-0.5 max-w-prose text-sm text-ink-secondary">
+                Permanently removes {ws ? <span className="font-semibold">{ws.name}</span> : "this workspace"} and everything in it — contacts,
+                templates, campaigns, conversations and every teammate&apos;s access.
+              </p>
+            </div>
+            <Button variant="danger" onClick={() => setOpen(true)} disabled={!ws}>
+              Delete workspace
+            </Button>
+          </div>
+        )}
+      </div>
+
+      <ConfirmDialog
+        open={leaveOpen}
+        onClose={() => setLeaveOpen(false)}
+        onConfirm={leave}
+        loading={leaving}
+        title="Leave workspace?"
+        confirmLabel="Leave"
+        message="You'll lose access to this workspace immediately and be signed out. You can rejoin only with a new invite."
+      />
+
+      <Modal open={open} onClose={() => setOpen(false)} title="Delete workspace?" description="This can't be undone. All data is removed immediately." size="sm">
+        <p className="text-sm text-ink-secondary">
+          Type <span className="font-semibold text-ink">{ws?.name}</span> to confirm.
+        </p>
+        <div className="mt-3">
+          <TextInput value={confirmText} onChange={(e) => setConfirmText(e.target.value)} aria-label="Workspace name confirmation" placeholder={ws?.name} />
+        </div>
+        <div className="mt-6 flex justify-end gap-2">
+          <Button variant="ghost" onClick={() => setOpen(false)} disabled={deleting}>
+            Cancel
+          </Button>
+          <Button variant="danger" onClick={del} loading={deleting} disabled={confirmText !== ws?.name}>
+            Delete forever
+          </Button>
+        </div>
+      </Modal>
+    </Card>
+  );
+}
+
+/* ─── small building blocks ─────────────────────────────────────────────── */
+
+function Avatar({ name }: { name: string }) {
+  const initials = useMemo(
+    () =>
+      name
+        .trim()
+        .split(/\s+/)
+        .slice(0, 2)
+        .map((p) => p[0]?.toUpperCase() ?? "")
+        .join("") || "?",
+    [name],
+  );
+  return (
+    <span
+      aria-hidden
+      className="flex size-10 shrink-0 items-center justify-center rounded-full bg-accent-soft font-[family-name:var(--font-display)] text-sm font-bold text-accent-strong"
+    >
+      {initials}
+    </span>
+  );
+}
+
+function Switch({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label: string }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      onClick={() => onChange(!checked)}
+      className={`springy relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border-2 ${
+        checked ? "border-accent bg-accent" : "border-line-strong bg-subtle"
+      }`}
+    >
+      <span className={`inline-block size-5 rounded-full bg-white shadow-candy transition-transform duration-150 ${checked ? "translate-x-5" : "translate-x-0.5"}`} />
+    </button>
   );
 }

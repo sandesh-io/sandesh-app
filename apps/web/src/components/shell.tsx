@@ -35,7 +35,7 @@ function Wordmark({ compact = false }: { compact?: boolean }) {
 export function Shell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
-  const isPublic = PUBLIC_PATHS.includes(pathname);
+  const isPublic = PUBLIC_PATHS.includes(pathname) || pathname.startsWith("/join/");
   const [ready, setReady] = useState(false);
   const [mode, setMode] = useState<"mock" | "live" | null>(null);
   const [user, setUser] = useState<{ name: string; email: string } | null>(null);

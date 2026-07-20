@@ -8,6 +8,14 @@ Rails.application.routes.draw do
 
     resource :summary, only: :show, controller: "summaries"
     resource :settings, only: %i[show update], controller: "settings"
+    resource :account, only: :update, controller: "account"
+    resource :workspace, only: %i[show update destroy], controller: "workspaces"
+    resources :team, only: %i[index update destroy], controller: "team" do
+      collection { post :leave }
+    end
+    resources :invitations, only: %i[index create destroy]
+    get "invite/:token", to: "invitations#preview"
+    post "invite/:token/accept", to: "invitations#accept"
     post "connection/verify", to: "connection#verify"
 
     resources :contacts, only: %i[index create] do

@@ -163,6 +163,51 @@ export interface Assignee {
   name: string;
 }
 
+export type UserRole = "owner" | "member";
+
+export interface Account {
+  id: number;
+  name: string;
+  email: string;
+  role: UserRole;
+}
+
+export interface WorkspaceInfo {
+  id: number;
+  name: string;
+  mode: "mock" | "live";
+  created_at: string;
+  member_count: number;
+}
+
+export interface TeamMember {
+  id: number;
+  name: string;
+  email: string;
+  role: UserRole;
+  is_you: boolean;
+  joined_at: string;
+}
+
+export interface PendingInvite {
+  id: number;
+  email: string;
+  role: UserRole;
+  token: string;
+  invited_by: string | null;
+  expires_at: string;
+  created_at: string;
+}
+
+export interface InvitePreview {
+  valid: boolean;
+  reason?: string;
+  email?: string;
+  role?: UserRole;
+  workspace_name?: string;
+  invited_by?: string | null;
+}
+
 export interface Conversation {
   id: number;
   contact_id: number;

@@ -1,5 +1,6 @@
 class Workspace < ApplicationRecord
   has_many :users, dependent: :destroy
+  has_many :invitations, dependent: :destroy
   has_many :contacts, dependent: :destroy
   has_many :conversations, dependent: :destroy
   has_many :canned_replies, dependent: :destroy
