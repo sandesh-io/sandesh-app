@@ -16,6 +16,10 @@ Rails.application.routes.draw do
     resources :invitations, only: %i[index create destroy]
     get "invite/:token", to: "invitations#preview"
     post "invite/:token/accept", to: "invitations#accept"
+    resources :notifications, only: :index do
+      member { patch :read }
+      collection { post :read_all }
+    end
     post "connection/verify", to: "connection#verify"
 
     resources :contacts, only: %i[index show create update destroy] do

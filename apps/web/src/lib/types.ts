@@ -222,6 +222,23 @@ export interface PendingInvite {
   created_at: string;
 }
 
+export type NotificationKind = "campaign_completed" | "member_joined" | "inbound_message" | "system";
+
+export interface AppNotification {
+  id: number;
+  kind: NotificationKind;
+  title: string;
+  body: string | null;
+  link: string | null;
+  read: boolean;
+  created_at: string;
+}
+
+export interface NotificationsResponse {
+  items: AppNotification[];
+  unread_count: number;
+}
+
 export interface InvitePreview {
   valid: boolean;
   reason?: string;
