@@ -17,7 +17,13 @@ Rails.application.routes.draw do
         patch :opt_out
       end
     end
-    resources :message_templates, only: %i[index create]
+    resources :message_templates, only: %i[index create] do
+      collection { get :library }
+      member do
+        post :duplicate
+        post :resubmit
+      end
+    end
     resources :campaigns, only: %i[index show create] do
       collection { post :estimate }
       member do

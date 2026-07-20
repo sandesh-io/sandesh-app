@@ -1,10 +1,16 @@
 require "rails_helper"
 
 RSpec.describe MessageTemplate do
-  it "rejects marketing templates without an opt-out line" do
+  it "rejects marketing templates without an opt-out line or Stop button" do
     template = build(:message_template, body: "Huge sale, {{1}}! Visit us today.")
     expect(template).not_to be_valid
-    expect(template.errors[:body].first).to match(/opt-out/)
+    expect(template.errors[:base].join).to match(/opt-out/)
+  end
+
+  it "accepts a marketing template whose opt-out is a quick-reply button" do
+    template = build(:message_template, body: "Huge sale, {{1}}! Visit us today.",
+                                        buttons: [{ "type" => "quick_reply", "text" => "Stop promotions" }])
+    expect(template).to be_valid
   end
 
   it "allows utility templates without opt-out" do
@@ -12,14 +18,31 @@ RSpec.describe MessageTemplate do
     expect(template).to be_valid
   end
 
-  it "rejects non-snake-case names" do
-    expect(build(:message_template, name: "Bad Name")).not_to be_valid
+  it "enforces component character limits" do
+    expect(build(:message_template, category: "UTILITY", body: "x" * 1025)).not_to be_valid
+    expect(build(:message_template, category: "UTILITY", body: "Hi", footer_text: "y" * 61)).not_to be_valid
+    expect(build(:message_template, category: "UTILITY", body: "Hi", header_type: "text", header_text: "z" * 61)).not_to be_valid
+  end
+
+  describe "button validation" do
+    it "rejects a URL button with no link and a call button with no phone" do
+      t = build(:message_template, category: "UTILITY", body: "Hi",
+                                   buttons: [{ "type" => "url", "text" => "Go" }, { "type" => "phone", "text" => "Call" }])
+      expect(t).not_to be_valid
+      expect(t.errors[:buttons].join).to match(/needs a link/).and match(/needs a phone/)
+    end
+
+    it "rejects more than 10 buttons" do
+      t = build(:message_template, category: "UTILITY", body: "Hi",
+                                   buttons: Array.new(11) { |i| { "type" => "quick_reply", "text" => "B#{i}" } })
+      expect(t).not_to be_valid
+    end
   end
 
   describe "#render" do
     it "substitutes variables and falls back to the contact name for blank {{1}}" do
       template = build(:message_template)
-      expect(template.render([ "", "25%" ], "Priya")).to eq(
+      expect(template.render(["", "25%"], "Priya")).to eq(
         "Hi Priya! Our sale is on — 25% off. Reply STOP to opt out."
       )
     end

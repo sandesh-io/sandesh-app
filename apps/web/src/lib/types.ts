@@ -18,16 +18,45 @@ export interface Contact {
 export type TemplateCategory = "MARKETING" | "UTILITY" | "AUTHENTICATION";
 export type TemplateStatus = "draft" | "pending" | "approved" | "rejected" | "paused";
 
+export type HeaderType = "none" | "text" | "image" | "video" | "document";
+
+export interface TemplateButton {
+  type: "quick_reply" | "url" | "phone";
+  text: string;
+  url?: string;
+  phone?: string;
+}
+
 export interface Template {
   id: number;
   name: string;
   language: string;
   category: TemplateCategory;
   status: TemplateStatus;
+  header_type: HeaderType;
+  header_text: string | null;
+  footer_text: string | null;
   body: string;
   variables: string[];
+  sample_values: string[];
+  buttons: TemplateButton[];
+  quality_rating: "GREEN" | "YELLOW" | "RED" | "UNKNOWN";
   rejected_reason: string | null;
   created_at: string;
+}
+
+export interface LibraryTemplate {
+  key: string;
+  title: string;
+  use_case: string;
+  category: TemplateCategory;
+  header_type: HeaderType;
+  header_text: string | null;
+  footer_text: string | null;
+  body: string;
+  variables: string[];
+  sample_values: string[];
+  buttons: TemplateButton[];
 }
 
 export type CampaignStatus = "draft" | "scheduled" | "sending" | "paused" | "completed" | "failed" | "canceled";

@@ -1,7 +1,14 @@
 module V1
   class MessageTemplatesController < ApplicationController
     def index
-      render json: current_workspace.message_templates.order(created_at: :desc)
+      templates = current_workspace.message_templates.order(created_at: :desc)
+      templates = templates.where(status: params[:status]) if params[:status].present?
+      templates = templates.where(category: params[:category]) if params[:category].present?
+      if params[:q].present?
+        q = "%#{params[:q].downcase}%"
+        templates = templates.where("LOWER(name) LIKE :q OR LOWER(body) LIKE :q", q:)
+      end
+      render json: templates
     end
 
     def create
@@ -11,16 +18,62 @@ module V1
         template.variables = Array.new(template.variable_count) { |i| "Variable #{i + 1}" }
       end
       template.save!
-      # Live mode: submit to Meta for review via the WABA templates endpoint (phase 2).
-      # Mock mode: auto-approve shortly so the flow is demoable.
-      MockTemplateReviewJob.set(wait: 8.seconds).perform_later(template.id) unless current_workspace.live?
+      submit_for_review(template)
       render json: template, status: :created
+    end
+
+    # POST /v1/message_templates/:id/duplicate — clone as an editable draft.
+    def duplicate
+      source = current_workspace.message_templates.find(params[:id])
+      copy = current_workspace.message_templates.new(source.attributes.except("id", "created_at", "updated_at", "meta_template_id", "rejected_reason"))
+      copy.name = unique_name("#{source.name}_copy")
+      copy.status = "draft"
+      copy.quality_rating = "UNKNOWN"
+      copy.save!
+      render json: copy, status: :created
+    end
+
+    # POST /v1/message_templates/:id/resubmit — re-send a rejected/draft template.
+    def resubmit
+      template = current_workspace.message_templates.find(params[:id])
+      unless %w[rejected draft].include?(template.status)
+        return render json: { error: "Only rejected or draft templates can be resubmitted." }, status: :unprocessable_entity
+      end
+
+      template.update!(template_params.merge(status: "pending", rejected_reason: nil))
+      submit_for_review(template)
+      render json: template
+    end
+
+    # GET /v1/message_templates/library — curated starter templates by use-case.
+    # One-click "Use this" prefills the builder (big onboarding/selling feature).
+    def library
+      render json: Templates::LIBRARY
     end
 
     private
 
     def template_params
-      params.permit(:name, :language, :category, :body, variables: [])
+      params.permit(
+        :name, :language, :category, :body, :header_type, :header_text, :footer_text,
+        variables: [], sample_values: [], buttons: [%i[type text url phone]]
+      )
+    end
+
+    def submit_for_review(template)
+      # Live mode: submit to Meta's WABA templates endpoint (phase 2).
+      # Mock mode: auto-approve shortly so the flow is demoable.
+      MockTemplateReviewJob.set(wait: 8.seconds).perform_later(template.id) unless current_workspace.live?
+    end
+
+    def unique_name(base)
+      name = base
+      i = 2
+      while current_workspace.message_templates.exists?(name:, language: params[:language] || "en")
+        name = "#{base}_#{i}"
+        i += 1
+      end
+      name
     end
   end
 end

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_07_17_120000) do
+ActiveRecord::Schema[8.1].define(version: 2026_07_17_150000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -176,12 +176,18 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_17_120000) do
 
   create_table "message_templates", force: :cascade do |t|
     t.text "body", null: false
+    t.jsonb "buttons", default: [], null: false
     t.string "category", null: false
     t.datetime "created_at", null: false
+    t.string "footer_text"
+    t.string "header_text"
+    t.string "header_type", default: "none", null: false
     t.string "language", default: "en", null: false
     t.string "meta_template_id"
     t.string "name", null: false
+    t.string "quality_rating", default: "UNKNOWN", null: false
     t.text "rejected_reason"
+    t.jsonb "sample_values", default: [], null: false
     t.string "status", default: "draft", null: false
     t.datetime "updated_at", null: false
     t.jsonb "variables", default: [], null: false
@@ -189,6 +195,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_17_120000) do
     t.index ["workspace_id", "name", "language"], name: "index_message_templates_on_workspace_id_and_name_and_language", unique: true
     t.index ["workspace_id"], name: "index_message_templates_on_workspace_id"
     t.check_constraint "category::text = ANY (ARRAY['MARKETING'::character varying, 'UTILITY'::character varying, 'AUTHENTICATION'::character varying]::text[])", name: "templates_category_check"
+    t.check_constraint "header_type::text = ANY (ARRAY['none'::character varying, 'text'::character varying, 'image'::character varying, 'video'::character varying, 'document'::character varying]::text[])", name: "templates_header_type_check"
     t.check_constraint "status::text = ANY (ARRAY['draft'::character varying, 'pending'::character varying, 'approved'::character varying, 'rejected'::character varying, 'paused'::character varying]::text[])", name: "templates_status_check"
   end
 

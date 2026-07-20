@@ -1,0 +1,75 @@
+require "rails_helper"
+
+RSpec.describe "V1::MessageTemplates" do
+  let(:user) { create(:user) }
+  let(:workspace) { user.workspace }
+
+  describe "GET /v1/message_templates" do
+    it "filters by status, category, and search query" do
+      create(:message_template, workspace:, name: "spring_sale", category: "MARKETING", status: "approved")
+      create(:message_template, workspace:, name: "order_ping", category: "UTILITY", status: "pending", body: "Order {{1}} shipped.")
+
+      get "/v1/message_templates", params: { status: "approved" }, headers: auth_headers(user)
+      expect(response.parsed_body.map { |t| t["name"] }).to eq(["spring_sale"])
+
+      get "/v1/message_templates", params: { q: "order" }, headers: auth_headers(user)
+      expect(response.parsed_body.map { |t| t["name"] }).to eq(["order_ping"])
+    end
+  end
+
+  describe "POST /v1/message_templates" do
+    it "creates a template with header/footer/buttons and queues review" do
+      expect {
+        post "/v1/message_templates",
+             params: {
+               name: "welcome_v1", language: "en", category: "MARKETING",
+               header_type: "text", header_text: "Welcome!", footer_text: "Reply STOP to opt out",
+               body: "Hi {{1}}, welcome aboard!",
+               buttons: [{ type: "url", text: "Explore", url: "https://example.com" }]
+             },
+             headers: auth_headers(user), as: :json
+      }.to have_enqueued_job(MockTemplateReviewJob)
+
+      expect(response).to have_http_status(:created)
+      t = workspace.message_templates.sole
+      expect(t).to have_attributes(status: "pending", header_type: "text", footer_text: "Reply STOP to opt out")
+      expect(t.buttons.first["url"]).to eq("https://example.com")
+    end
+  end
+
+  describe "GET /v1/message_templates/library" do
+    it "returns curated starter templates" do
+      get "/v1/message_templates/library", headers: auth_headers(user)
+      expect(response.parsed_body.length).to be >= 5
+      expect(response.parsed_body.first).to include("title", "category", "body", "variables")
+    end
+  end
+
+  describe "POST /v1/message_templates/:id/duplicate" do
+    it "clones as an editable draft with a unique name" do
+      src = create(:message_template, workspace:, name: "promo", status: "approved")
+      expect {
+        post "/v1/message_templates/#{src.id}/duplicate", headers: auth_headers(user)
+      }.to change(MessageTemplate, :count).by(1)
+      copy = workspace.message_templates.order(:created_at).last
+      expect(copy).to have_attributes(name: "promo_copy", status: "draft")
+    end
+  end
+
+  describe "POST /v1/message_templates/:id/resubmit" do
+    it "re-sends a rejected template for review" do
+      t = create(:message_template, workspace:, status: "rejected", rejected_reason: "bad format")
+      post "/v1/message_templates/#{t.id}/resubmit",
+           params: { name: t.name, language: t.language, category: t.category, body: t.body },
+           headers: auth_headers(user), as: :json
+      expect(response).to have_http_status(:ok)
+      expect(t.reload).to have_attributes(status: "pending", rejected_reason: nil)
+    end
+
+    it "refuses to resubmit an approved template" do
+      t = create(:message_template, workspace:, status: "approved")
+      post "/v1/message_templates/#{t.id}/resubmit", params: { body: t.body }, headers: auth_headers(user), as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+    end
+  end
+end
