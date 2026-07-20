@@ -13,6 +13,7 @@ class Campaign < ApplicationRecord
   scope :due, -> { where(status: "scheduled").where(scheduled_at: ..Time.current) }
 
   before_validation :snapshot_category, on: :create
+  after_update_commit :notify_completion, if: -> { saved_change_to_status? && status == "completed" }
 
   # Audience = opted-in contacts only, matching ANY selected tag (or all opted-in
   # when no tags), minus anyone carrying an excluded tag. Never widen past
@@ -56,6 +57,16 @@ class Campaign < ApplicationRecord
 
   def snapshot_category
     self.template_category ||= message_template&.category
+  end
+
+  def notify_completion
+    Notification.broadcast(
+      workspace:,
+      kind: "campaign_completed",
+      title: "Campaign “#{name}” finished",
+      body: "#{sent_count} sent · #{delivered_count} delivered · #{failed_count} failed",
+      link: "/campaigns/#{id}"
+    )
   end
 
   def template_must_be_approved
