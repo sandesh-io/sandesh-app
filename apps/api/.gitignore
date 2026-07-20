@@ -3,6 +3,10 @@
 .env.*
 !.env.example
 
+# Bundler local install path (bundle config set --local path vendor/bundle)
+/.bundle/
+/vendor/bundle/
+
 /log/*
 /tmp/*
 !/log/.keep
