@@ -14,7 +14,7 @@ class WebhookProcessJob < ApplicationJob
         # Multi-tenant routing: Meta stamps every event with the receiving number.
         workspace = Workspace.find_by(phone_number_id: value.dig("metadata", "phone_number_id")) || Workspace.first
         process_statuses(Array(value["statuses"]))
-        process_inbound(workspace, Array(value["messages"]))
+        process_inbound(workspace, value)
       end
     end
 
@@ -41,16 +41,43 @@ class WebhookProcessJob < ApplicationJob
     end
   end
 
-  def process_inbound(workspace, messages)
-    return if workspace.nil?
+  def process_inbound(workspace, value)
+    messages = Array(value["messages"])
+    return if workspace.nil? || messages.empty?
+
+    # Meta ships the sender's WhatsApp profile alongside the messages, keyed by wa_id.
+    profiles = Array(value["contacts"]).index_by { |c| c["wa_id"].to_s.delete("^0-9") }
 
     messages.each do |im|
-      contact = workspace.contacts.find_by(wa_id: im["from"]) or next
+      wa_id = im["from"].to_s.delete("^0-9")
+      next if wa_id.blank?
+
+      # A live workspace must mirror Meta exactly. A simulated/demo inbound (injected
+      # locally for demos) has no real conversation on Meta's side, so honouring it opens
+      # a phantom 24h window — the agent then sends free-form text that Meta accepts but
+      # never delivers (status stuck at "sent" forever). Ignore fabricated inbounds live.
+      next if workspace.live? && Message.simulated_wa_id?(im["id"])
+
+      # A reply may come from someone we never imported — provision the contact so the
+      # conversation appears in the inbox instead of vanishing. Consent stays "unknown"
+      # (they messaged us; that's not marketing opt-in), so campaigns still exclude them.
+      contact = workspace.contacts.find_or_create_by!(wa_id:) do |c|
+        c.name = profiles.dig(wa_id, "profile", "name").presence || "+#{wa_id}"
+        c.opt_in_status = "unknown"
+      end
+
       body = im.dig("text", "body") || "[non-text message]"
 
-      message = contact.workspace.messages.create!(
-        contact:, direction: "inbound", body:, status: "delivered", wa_message_id: im["id"]
-      )
+      # Idempotent: Meta retries webhooks and jobs retry — the unique wa_message_id index
+      # would otherwise raise on a duplicate and wedge the retry loop.
+      message = workspace.messages.find_or_create_by!(wa_message_id: im["id"]) do |m|
+        m.contact = contact
+        m.direction = "inbound"
+        m.body = body
+        m.status = "delivered"
+      end
+      next unless message.previously_new_record? # already processed this exact inbound
+
       contact.update!(last_inbound_at: Time.current)
       contact.opt_out! if body.match?(/\A\s*stop\s*\z/i) # honour STOP immediately
       AutoReplyJob.perform_later(message.id) if workspace.auto_reply_enabled?

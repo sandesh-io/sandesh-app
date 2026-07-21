@@ -8,8 +8,9 @@ RSpec.describe "V1::Conversations" do
   describe "POST /v1/conversations/:id/send_template" do
     it "sends an approved template to an opted-in contact outside the window" do
       contact = create(:contact, workspace:, last_inbound_at: nil) # window closed
+      convo = workspace.conversations.create!(contact:)
 
-      post "/v1/conversations/#{contact.id}/send_template",
+      post "/v1/conversations/#{convo.id}/send_template",
            params: { message_template_id: template.id, variable_values: ["", "10%"] },
            headers: auth_headers(user)
 
@@ -21,8 +22,9 @@ RSpec.describe "V1::Conversations" do
 
     it "refuses a contact without consent" do
       contact = create(:contact, workspace:, opt_in_status: "unknown")
+      convo = workspace.conversations.create!(contact:)
 
-      post "/v1/conversations/#{contact.id}/send_template",
+      post "/v1/conversations/#{convo.id}/send_template",
            params: { message_template_id: template.id }, headers: auth_headers(user)
 
       expect(response).to have_http_status(:unprocessable_entity)
@@ -32,8 +34,9 @@ RSpec.describe "V1::Conversations" do
     it "refuses an unapproved template" do
       template.update!(status: "pending")
       contact = create(:contact, workspace:)
+      convo = workspace.conversations.create!(contact:)
 
-      post "/v1/conversations/#{contact.id}/send_template",
+      post "/v1/conversations/#{convo.id}/send_template",
            params: { message_template_id: template.id }, headers: auth_headers(user)
 
       expect(response).to have_http_status(:unprocessable_entity)
@@ -43,7 +46,8 @@ RSpec.describe "V1::Conversations" do
   describe "POST /v1/conversations/:id/reply" do
     it "still enforces the 24h window" do
       contact = create(:contact, workspace:, last_inbound_at: 25.hours.ago)
-      post "/v1/conversations/#{contact.id}/reply", params: { body: "hi" }, headers: auth_headers(user)
+      convo = workspace.conversations.create!(contact:)
+      post "/v1/conversations/#{convo.id}/reply", params: { body: "hi" }, headers: auth_headers(user)
       expect(response).to have_http_status(:unprocessable_entity)
     end
   end

@@ -1,6 +1,7 @@
 class Contact < ApplicationRecord
   belongs_to :workspace
   has_many :messages, dependent: :destroy
+  has_many :conversations, dependent: :destroy
 
   OPT_IN_STATUSES = %w[opted_in opted_out unknown].freeze
   CSW_DURATION = 24.hours # Cloud API customer-service window
