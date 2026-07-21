@@ -51,7 +51,7 @@ RSpec.describe WebhookProcessJob do
   # window on a live workspace. It has no counterpart on Meta, so any free-form reply the
   # phantom window unlocks is accepted-but-never-delivered. See Message.simulated_wa_id?.
   it "ignores a simulated inbound on a live workspace (no phantom window)" do
-    live = create(:workspace, phone_number_id: "PNLIVE", mode: "live")
+    live = create(:workspace, :live, phone_number_id: "PNLIVE")
     contact = create(:contact, workspace: live, wa_id: "9779851177326", last_inbound_at: nil)
 
     event = WebhookEvent.ingest!(dedupe_key: SecureRandom.hex, payload: {

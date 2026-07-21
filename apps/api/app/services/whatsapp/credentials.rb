@@ -1,0 +1,34 @@
+module Whatsapp
+  # Resolves WhatsApp Business Platform credentials for a workspace.
+  #
+  # Resolution order per field: workspace column → environment variable. A single
+  # business fills in `.env` and every workspace goes live; a second tenant can be
+  # onboarded later by writing its own columns, with no re-architecture.
+  #
+  # WHATSAPP_ACCESS_TOKEN is the canonical env name; WHATSAPP_TOKEN is still read
+  # for back-compat with existing `.env` files.
+  Credentials = Data.define(:access_token, :phone_number_id, :waba_id, :app_secret, :graph_version) do
+    def self.for(workspace)
+      new(
+        access_token: first_present(workspace.access_token, ENV["WHATSAPP_ACCESS_TOKEN"], ENV["WHATSAPP_TOKEN"]),
+        phone_number_id: first_present(workspace.phone_number_id, ENV["WHATSAPP_PHONE_NUMBER_ID"]),
+        waba_id: first_present(workspace.waba_id, ENV["WHATSAPP_WABA_ID"]),
+        app_secret: ENV["WHATSAPP_APP_SECRET"].presence,
+        graph_version: ENV.fetch("WHATSAPP_GRAPH_VERSION", "v25.0")
+      )
+    end
+
+    def self.first_present(*values) = values.find(&:present?)
+
+    # The minimum needed to call the Graph messages endpoint.
+    def configured? = access_token.present? && phone_number_id.present?
+
+    # Where the token came from, for the settings UI ("configured from environment"
+    # reads very differently from "stored on this workspace").
+    def self.source_for(workspace)
+      return "workspace" if workspace.access_token.present?
+      return "environment" if ENV["WHATSAPP_ACCESS_TOKEN"].present? || ENV["WHATSAPP_TOKEN"].present?
+      "none"
+    end
+  end
+end

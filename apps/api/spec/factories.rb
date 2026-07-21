@@ -1,7 +1,13 @@
 FactoryBot.define do
   factory :workspace do
     name { "Sandesh HQ" }
-    mode { "mock" }
+
+    # A workspace is live when credentials resolve — there is no mode switch to flip.
+    trait :live do
+      sequence(:phone_number_id) { |n| "1000000#{format('%04d', n)}" }
+      waba_id { "20000000001" }
+      access_token { "EAAG-test-token" }
+    end
   end
 
   factory :user do
