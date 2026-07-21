@@ -7,6 +7,19 @@ module V1
       render json: contacts.map { |c| serialize(c) }
     end
 
+    # GET /v1/contacts/:id — detail with consent timeline + recent conversation.
+    def show
+      contact = current_workspace.contacts.find(params[:id])
+      render json: serialize(contact).merge(
+        consent_events: contact.consent_events.chronological.map { |e|
+          e.as_json(only: %i[id event source created_at])
+        },
+        recent_messages: contact.messages.order(created_at: :desc).limit(20).map { |m|
+          m.as_json(only: %i[id direction body status created_at])
+        }.reverse,
+      )
+    end
+
     def create
       contact = current_workspace.contacts.new(contact_params)
       if params[:consent] == true || params[:consent] == "true"
@@ -15,6 +28,46 @@ module V1
       end
       contact.save!
       render json: serialize(contact), status: :created
+    end
+
+    # PATCH /v1/contacts/:id — edit name / number / tags (not consent; that has its own path).
+    def update
+      contact = current_workspace.contacts.find(params[:id])
+      contact.update!(contact_params)
+      render json: serialize(contact)
+    end
+
+    # DELETE /v1/contacts/:id — removes the contact and their messages, conversations,
+    # and consent history (dependent: :destroy).
+    def destroy
+      contact = current_workspace.contacts.find(params[:id])
+      contact.destroy!
+      head :no_content
+    end
+
+    # POST /v1/contacts/bulk — one operation across many contacts.
+    # body: { ids: [...], op: "opt_out" | "add_tag" | "remove_tag", tag: "..." }
+    # NB: `op`, not `action` — `params[:action]` is reserved by Rails routing.
+    def bulk
+      ids = Array(params[:ids]).map(&:to_i).uniq
+      scope = current_workspace.contacts.where(id: ids)
+      op = params[:op].to_s
+      tag = params[:tag].to_s.strip
+
+      case op
+      when "opt_out"
+        scope.find_each { |c| c.opt_out!(source: "bulk action") unless c.opt_in_status == "opted_out" }
+      when "add_tag"
+        return render json: { error: "A tag is required." }, status: :unprocessable_entity if tag.empty?
+        scope.find_each { |c| c.update!(tags: (c.tags + [ tag ]).uniq) }
+      when "remove_tag"
+        return render json: { error: "A tag is required." }, status: :unprocessable_entity if tag.empty?
+        scope.find_each { |c| c.update!(tags: c.tags - [ tag ]) }
+      else
+        return render json: { error: "Unknown bulk operation." }, status: :unprocessable_entity
+      end
+
+      render json: { affected: scope.count }
     end
 
     # PATCH /v1/contacts/:id/opt_in — records consent WITH evidence (source + timestamp).

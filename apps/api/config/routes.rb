@@ -8,10 +8,25 @@ Rails.application.routes.draw do
 
     resource :summary, only: :show, controller: "summaries"
     resource :settings, only: %i[show update], controller: "settings"
+    resource :account, only: :update, controller: "account"
+    resource :workspace, only: %i[show update destroy], controller: "workspaces"
+    resources :team, only: %i[index update destroy], controller: "team" do
+      collection { post :leave }
+    end
+    resources :invitations, only: %i[index create destroy]
+    get "invite/:token", to: "invitations#preview"
+    post "invite/:token/accept", to: "invitations#accept"
+    resources :notifications, only: :index do
+      member { patch :read }
+      collection { post :read_all }
+    end
     post "connection/verify", to: "connection#verify"
 
-    resources :contacts, only: %i[index create] do
-      collection { post :import }
+    resources :contacts, only: %i[index show create update destroy] do
+      collection do
+        post :import
+        post :bulk
+      end
       member do
         patch :opt_in
         patch :opt_out
@@ -45,6 +60,7 @@ Rails.application.routes.draw do
       resources :notes, only: :create, controller: "conversation_notes"
     end
     resources :canned_replies, only: %i[index create update destroy]
+    resources :segments, only: %i[index create update destroy]
   end
 
   # Meta webhook: GET = verify handshake, POST = events (unauthenticated by design)

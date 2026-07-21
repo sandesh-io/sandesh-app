@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_07_17_180000) do
+ActiveRecord::Schema[8.1].define(version: 2026_07_17_220000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -53,6 +53,17 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_17_180000) do
     t.bigint "workspace_id", null: false
     t.index ["workspace_id", "shortcut"], name: "index_canned_replies_on_workspace_id_and_shortcut", unique: true
     t.index ["workspace_id"], name: "index_canned_replies_on_workspace_id"
+  end
+
+  create_table "consent_events", force: :cascade do |t|
+    t.bigint "contact_id", null: false
+    t.datetime "created_at", null: false
+    t.string "event", null: false
+    t.string "source"
+    t.bigint "workspace_id", null: false
+    t.index ["contact_id"], name: "index_consent_events_on_contact_id"
+    t.index ["workspace_id"], name: "index_consent_events_on_workspace_id"
+    t.check_constraint "event::text = ANY (ARRAY['opted_in'::character varying, 'opted_out'::character varying]::text[])", name: "consent_events_event_check"
   end
 
   create_table "contacts", force: :cascade do |t|
@@ -203,6 +214,26 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_17_180000) do
     t.index ["scheduled_at"], name: "index_good_jobs_on_scheduled_at", where: "(finished_at IS NULL)"
   end
 
+  create_table "invitations", force: :cascade do |t|
+    t.datetime "accepted_at"
+    t.datetime "created_at", null: false
+    t.string "email", null: false
+    t.datetime "expires_at", null: false
+    t.bigint "invited_by_id"
+    t.string "role", default: "member", null: false
+    t.string "status", default: "pending", null: false
+    t.string "token", null: false
+    t.datetime "updated_at", null: false
+    t.bigint "workspace_id", null: false
+    t.index ["invited_by_id"], name: "index_invitations_on_invited_by_id"
+    t.index ["token"], name: "index_invitations_on_token", unique: true
+    t.index ["workspace_id", "email"], name: "index_invitations_one_pending_per_email", unique: true, where: "((status)::text = 'pending'::text)"
+    t.index ["workspace_id"], name: "index_invitations_on_workspace_id"
+    t.check_constraint "email::text = lower(email::text)", name: "invitations_email_lower_check"
+    t.check_constraint "role::text = ANY (ARRAY['owner'::character varying, 'member'::character varying]::text[])", name: "invitations_role_check"
+    t.check_constraint "status::text = ANY (ARRAY['pending'::character varying, 'accepted'::character varying, 'revoked'::character varying]::text[])", name: "invitations_status_check"
+  end
+
   create_table "message_rates", force: :cascade do |t|
     t.string "category", null: false
     t.datetime "created_at", null: false
@@ -262,6 +293,37 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_17_180000) do
     t.check_constraint "status::text = ANY (ARRAY['queued'::character varying, 'sent'::character varying, 'delivered'::character varying, 'read'::character varying, 'failed'::character varying]::text[])", name: "messages_status_check"
   end
 
+  create_table "notifications", force: :cascade do |t|
+    t.text "body"
+    t.datetime "created_at", null: false
+    t.string "kind", null: false
+    t.string "link"
+    t.datetime "read_at"
+    t.string "title", null: false
+    t.datetime "updated_at", null: false
+    t.bigint "user_id", null: false
+    t.bigint "workspace_id", null: false
+    t.index ["user_id", "created_at"], name: "index_notifications_on_user_id_and_created_at"
+    t.index ["user_id", "read_at"], name: "index_notifications_on_user_id_and_read_at"
+    t.index ["user_id"], name: "index_notifications_on_user_id"
+    t.index ["workspace_id"], name: "index_notifications_on_workspace_id"
+    t.check_constraint "kind::text = ANY (ARRAY['campaign_completed'::character varying, 'member_joined'::character varying, 'inbound_message'::character varying, 'system'::character varying]::text[])", name: "notifications_kind_check"
+  end
+
+  create_table "segments", force: :cascade do |t|
+    t.datetime "created_at", null: false
+    t.string "name", null: false
+    t.string "status", default: "all", null: false
+    t.string "tags_exclude", default: [], null: false, array: true
+    t.string "tags_include", default: [], null: false, array: true
+    t.datetime "updated_at", null: false
+    t.boolean "window_only", default: false, null: false
+    t.bigint "workspace_id", null: false
+    t.index ["workspace_id", "name"], name: "index_segments_on_workspace_id_and_name", unique: true
+    t.index ["workspace_id"], name: "index_segments_on_workspace_id"
+    t.check_constraint "status::text = ANY (ARRAY['all'::character varying, 'opted_in'::character varying, 'opted_out'::character varying, 'unknown'::character varying]::text[])", name: "segments_status_check"
+  end
+
   create_table "users", force: :cascade do |t|
     t.datetime "created_at", null: false
     t.string "email", null: false
@@ -304,15 +366,22 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_17_180000) do
   add_foreign_key "campaigns", "message_templates"
   add_foreign_key "campaigns", "workspaces"
   add_foreign_key "canned_replies", "workspaces"
+  add_foreign_key "consent_events", "contacts"
+  add_foreign_key "consent_events", "workspaces"
   add_foreign_key "contacts", "workspaces"
   add_foreign_key "conversation_notes", "conversations"
   add_foreign_key "conversation_notes", "users"
   add_foreign_key "conversations", "contacts"
   add_foreign_key "conversations", "users", column: "assigned_user_id", on_delete: :nullify
   add_foreign_key "conversations", "workspaces"
+  add_foreign_key "invitations", "users", column: "invited_by_id", on_delete: :nullify
+  add_foreign_key "invitations", "workspaces"
   add_foreign_key "message_templates", "workspaces"
   add_foreign_key "messages", "campaigns"
   add_foreign_key "messages", "contacts"
   add_foreign_key "messages", "workspaces"
+  add_foreign_key "notifications", "users"
+  add_foreign_key "notifications", "workspaces"
+  add_foreign_key "segments", "workspaces"
   add_foreign_key "users", "workspaces", on_delete: :cascade
 end

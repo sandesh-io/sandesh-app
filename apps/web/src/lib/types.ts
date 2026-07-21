@@ -15,6 +15,36 @@ export interface Contact {
   window_open: boolean;
 }
 
+export interface ConsentEvent {
+  id: number;
+  event: "opted_in" | "opted_out";
+  source: string | null;
+  created_at: string;
+}
+
+export interface ContactMessagePreview {
+  id: number;
+  direction: "outbound" | "inbound";
+  body: string;
+  status: string;
+  created_at: string;
+}
+
+export interface ContactDetail extends Contact {
+  consent_events: ConsentEvent[];
+  recent_messages: ContactMessagePreview[];
+}
+
+export interface Segment {
+  id: number;
+  name: string;
+  status: "all" | OptInStatus;
+  window_only: boolean;
+  tags_include: string[];
+  tags_exclude: string[];
+  created_at: string;
+}
+
 export type TemplateCategory = "MARKETING" | "UTILITY" | "AUTHENTICATION";
 export type TemplateStatus = "draft" | "pending" | "approved" | "rejected" | "paused";
 
@@ -154,6 +184,68 @@ export type ConversationStatus = "open" | "pending" | "snoozed" | "resolved";
 export interface Assignee {
   id: number;
   name: string;
+}
+
+export type UserRole = "owner" | "member";
+
+export interface Account {
+  id: number;
+  name: string;
+  email: string;
+  role: UserRole;
+}
+
+export interface WorkspaceInfo {
+  id: number;
+  name: string;
+  mode: "mock" | "live";
+  created_at: string;
+  member_count: number;
+}
+
+export interface TeamMember {
+  id: number;
+  name: string;
+  email: string;
+  role: UserRole;
+  is_you: boolean;
+  joined_at: string;
+}
+
+export interface PendingInvite {
+  id: number;
+  email: string;
+  role: UserRole;
+  token: string;
+  invited_by: string | null;
+  expires_at: string;
+  created_at: string;
+}
+
+export type NotificationKind = "campaign_completed" | "member_joined" | "inbound_message" | "system";
+
+export interface AppNotification {
+  id: number;
+  kind: NotificationKind;
+  title: string;
+  body: string | null;
+  link: string | null;
+  read: boolean;
+  created_at: string;
+}
+
+export interface NotificationsResponse {
+  items: AppNotification[];
+  unread_count: number;
+}
+
+export interface InvitePreview {
+  valid: boolean;
+  reason?: string;
+  email?: string;
+  role?: UserRole;
+  workspace_name?: string;
+  invited_by?: string | null;
 }
 
 export interface Conversation {
