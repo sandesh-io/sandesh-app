@@ -8,17 +8,29 @@ class WebhookProcessJob < ApplicationJob
     event = WebhookEvent.find(webhook_event_id)
     return if event.processed_at.present?
 
+    unrouted = []
     Array(event.payload["entry"]).each do |entry|
       Array(entry["changes"]).each do |change|
+        next if change["field"] == "message_template_status_update" # handled by template sync (next PR)
+
         value = change["value"] || {}
         # Multi-tenant routing: Meta stamps every event with the receiving number.
-        workspace = Workspace.find_by(phone_number_id: value.dig("metadata", "phone_number_id")) || Workspace.first
+        # No match → never guess a tenant; ack and record it instead (below).
+        workspace = Workspace.find_by(phone_number_id: value.dig("metadata", "phone_number_id"))
         process_statuses(Array(value["statuses"]))
-        process_inbound(workspace, value)
+        if workspace
+          process_inbound(workspace, value)
+        elsif Array(value["messages"]).any?
+          unrouted << value.dig("metadata", "phone_number_id").to_s.presence
+        end
       end
     end
 
-    event.update!(processed_at: Time.current, processing_error: nil)
+    # Unroutable inbounds are acked, not retried — retrying can't conjure the
+    # workspace, and Meta would keep redelivering forever.
+    error = "unroutable phone_number_id: #{unrouted.uniq.compact.join(', ')}" if unrouted.any?
+    Rails.logger.warn("WebhookProcessJob: #{error} (event #{event.id})") if error
+    event.update!(processed_at: Time.current, processing_error: error)
   rescue StandardError => e
     event&.update(processing_error: e.message)
     raise
