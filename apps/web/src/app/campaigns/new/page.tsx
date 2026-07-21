@@ -1,9 +1,17 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { api } from "@/lib/api";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api, getStoredUser } from "@/lib/api";
 import { renderTemplate } from "@/lib/format";
+import {
+  CampaignDraft,
+  EMPTY_DRAFT,
+  clearCampaignDraft,
+  loadCampaignDraft,
+  reconcileDraft,
+  saveCampaignDraft,
+} from "@/lib/campaign-draft";
 import { Badge, Button, Card, Field, PageHeader, PageSkeleton, Select, TextInput } from "@/components/ui";
 import { PhonePreview, formatUsd } from "@/components/phone-preview";
 import { Campaign, CampaignEstimate, Contact, Template } from "@/lib/types";
@@ -30,6 +38,12 @@ export default function NewCampaignPage() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const [restored, setRestored] = useState<{ savedAt: number; dropped: string[] } | null>(null);
+  const hydratedRef = useRef(false);        // autosave stays off until the draft restore has had its turn
+  const fromUrlSegmentRef = useRef(false);
+  const lastTemplateIdRef = useRef("");
+  const owner = getStoredUser()?.email ?? "";
+
   useEffect(() => {
     Promise.all([api<Template[]>("/v1/message_templates"), api<Contact[]>("/v1/contacts")])
       .then(([t, c]) => { setTemplates(t); setContacts(c); })
@@ -45,12 +59,16 @@ export default function NewCampaignPage() {
     const parse = (key: string) => (params.get(key) ?? "").split(",").map((t) => t.trim()).filter(Boolean);
     const inc = parse("tags");
     const exc = parse("exclude");
+    fromUrlSegmentRef.current = inc.length > 0 || exc.length > 0;
     if (inc.length) setIncludeTags(inc);
     if (exc.length) setExcludeTags(exc);
   }, []);
 
   const approved = useMemo(() => (templates ?? []).filter((t) => t.status === "approved"), [templates]);
-  const template = approved.find((t) => String(t.id) === templateId) ?? null;
+  const template = useMemo(
+    () => approved.find((t) => String(t.id) === templateId) ?? null,
+    [approved, templateId],
+  );
 
   const tags = useMemo(() => {
     const set = new Set<string>();
@@ -63,6 +81,49 @@ export default function NewCampaignPage() {
     [contacts],
   );
 
+  const applyDraft = useCallback((d: CampaignDraft) => {
+    lastTemplateIdRef.current = d.templateId; // keep the variable-reset effect from wiping restored values
+    setStep(Math.min(Math.max(d.step, 0), STEPS.length - 1));
+    setName(d.name);
+    setTemplateId(d.templateId);
+    setIncludeTags(d.includeTags);
+    setExcludeTags(d.excludeTags);
+    setValues(d.values);
+    setScheduleMode(d.scheduleMode);
+    setScheduledAt(d.scheduledAt);
+  }, []);
+
+  // Restore an autosaved draft once we know the current templates + tags to validate it against.
+  useEffect(() => {
+    if (hydratedRef.current || !templates || !contacts) return;
+    hydratedRef.current = true;
+    // Arriving with an explicit segment from Contacts means "campaign for these people" — that wins.
+    if (fromUrlSegmentRef.current || !owner) return;
+
+    const stored = loadCampaignDraft(owner);
+    if (!stored) return;
+
+    const { draft, dropped } = reconcileDraft(stored.draft, {
+      approvedTemplateIds: approved.map((t) => String(t.id)),
+      availableTags: tags,
+      variableCount: approved.find((t) => String(t.id) === stored.draft.templateId)?.variables.length ?? null,
+      now: Date.now(),
+    });
+    applyDraft(draft);
+    setRestored({ savedAt: stored.savedAt, dropped });
+  }, [templates, contacts, approved, tags, owner, applyDraft]);
+
+  useEffect(() => {
+    if (!hydratedRef.current || !owner) return;
+    saveCampaignDraft(owner, { step, name, templateId, includeTags, excludeTags, values, scheduleMode, scheduledAt });
+  }, [owner, step, name, templateId, includeTags, excludeTags, values, scheduleMode, scheduledAt]);
+
+  function startOver() {
+    clearCampaignDraft();
+    applyDraft({ ...EMPTY_DRAFT });
+    setRestored(null);
+  }
+
   // Live audience + cost estimate — the sticky "sends to N · ~$X" premium signal.
   const fetchEstimate = useCallback(() => {
     if (!templateId) { setEstimate(null); return; }
@@ -74,7 +135,12 @@ export default function NewCampaignPage() {
 
   useEffect(() => { fetchEstimate(); }, [fetchEstimate]);
 
-  useEffect(() => { if (template) setValues(template.variables.map(() => "")); }, [templateId]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Reset variables when the user swaps templates — but not when a draft restore seeds one.
+  useEffect(() => {
+    if (lastTemplateIdRef.current === templateId) return;
+    lastTemplateIdRef.current = templateId;
+    setValues(template ? template.variables.map(() => "") : []);
+  }, [templateId, template]);
 
   const preview = template ? renderTemplate(template.body, values, previewName) : "";
   const audienceCount = estimate?.audience_count ?? 0;
@@ -106,6 +172,7 @@ export default function NewCampaignPage() {
           scheduled_at: scheduleMode === "later" ? new Date(scheduledAt).toISOString() : null,
         }),
       });
+      clearCampaignDraft();
       router.push(`/campaigns/${campaign.id}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not launch the campaign.");
@@ -119,6 +186,8 @@ export default function NewCampaignPage() {
   return (
     <div className="animate-fade-in">
       <PageHeader title="New campaign" subtitle="Broadcast an approved template to an opted-in audience — priced and checked before it sends." />
+
+      {restored && <RestoredNotice savedAt={restored.savedAt} dropped={restored.dropped} onStartOver={startOver} />}
 
       {/* Stepper */}
       <ol className="mb-8 flex flex-wrap items-center gap-2">
@@ -263,6 +332,33 @@ export default function NewCampaignPage() {
           </div>
         </div>
       </div>
+    </div>
+  );
+}
+
+function savedAgo(ts: number): string {
+  const mins = Math.round((Date.now() - ts) / 60_000);
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins} min ago`;
+  const hrs = Math.round(mins / 60);
+  return hrs < 24 ? `${hrs}h ago` : `${Math.round(hrs / 24)}d ago`;
+}
+
+/** Restore is never silent — you should know why the form isn't blank, and be able to undo it. */
+function RestoredNotice({ savedAt, dropped, onStartOver }: {
+  savedAt: number; dropped: string[]; onStartOver: () => void;
+}) {
+  return (
+    <div role="status" className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line bg-subtle px-4 py-3">
+      <div className="text-sm">
+        <p className="font-semibold text-ink">Draft restored · saved {savedAgo(savedAt)}</p>
+        {dropped.length > 0 && (
+          <p className="mt-0.5 text-xs text-ink-muted">
+            Some choices no longer apply — {dropped.join("; ")}. Take another look before you launch.
+          </p>
+        )}
+      </div>
+      <Button variant="ghost" onClick={onStartOver}>Start over</Button>
     </div>
   );
 }

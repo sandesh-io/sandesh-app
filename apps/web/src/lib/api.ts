@@ -1,5 +1,7 @@
 // Thin client for the Rails API (apps/api, :3451) with bearer-token auth.
 
+import { clearCampaignDraft } from "./campaign-draft";
+
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3451";
 const TOKEN_KEY = "sandesh.token";
 const USER_KEY = "sandesh.user";
@@ -31,6 +33,7 @@ export function storeSession(token: string, user: { name: string; email: string 
 export function clearSession() {
   localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(USER_KEY);
+  clearCampaignDraft(); // a half-written campaign must not survive into the next sign-in
 }
 
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
