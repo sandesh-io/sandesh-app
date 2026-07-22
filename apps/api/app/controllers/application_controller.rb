@@ -18,6 +18,15 @@ class ApplicationController < ActionController::API
 
   private
 
+  # Owner-only actions (billing, the WhatsApp connection): a member holds a valid
+  # token for this workspace, so authentication alone is not authorization.
+  def require_owner!
+    return true if current_user.owner?
+
+    render json: { error: "Only the workspace owner can do that." }, status: :forbidden
+    false
+  end
+
   def authenticate!
     token = request.headers["Authorization"].to_s.delete_prefix("Bearer ").presence
     @current_user = token && User.from_token(token)

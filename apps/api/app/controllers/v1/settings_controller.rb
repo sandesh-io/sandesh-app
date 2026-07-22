@@ -1,5 +1,12 @@
 module V1
   class SettingsController < ApplicationController
+    # Changing these re-points the workspace at a different WhatsApp number (or drops
+    # it into demo mode), which decides where every future campaign actually goes.
+    # Owner-only — auto-reply copy stays editable by any member.
+    CONNECTION_PARAMS = %w[phone_number_id waba_id access_token force_mock].freeze
+
+    before_action :require_owner_for_connection_change!, only: :update
+
     def show
       render json: serialize(current_workspace)
     end
@@ -31,6 +38,12 @@ module V1
     end
 
     private
+
+    def require_owner_for_connection_change!
+      return unless CONNECTION_PARAMS.any? { |key| params.key?(key) }
+
+      require_owner!
+    end
 
     def serialize(ws)
       creds = ws.credentials

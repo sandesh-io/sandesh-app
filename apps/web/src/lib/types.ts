@@ -160,7 +160,7 @@ export interface Summary {
   approved_templates: number;
   spend_cents: number;
   inbox: { open: number; unassigned: number; resolved_today: number };
-  needs_attention: { id: number; name: string; snippet: string | null; at: string | null; unread: number }[];
+  needs_attention: { id: number; contact_id: number; name: string; snippet: string | null; at: string | null; unread: number }[];
   daily_activity: { date: string; label: string; count: number }[];
   quality_rating: "GREEN" | "YELLOW" | "RED";
   mode: "mock" | "live";

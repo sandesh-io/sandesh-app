@@ -17,7 +17,15 @@ class CampaignSendJob < ApplicationJob
     contact = Contact.find(contact_id)
     return unless campaign.status == "sending" # paused / canceled mid-send → stop
     return if campaign.messages.exists?(contact_id: contact.id)
-    return unless contact.opt_in_status == "opted_in" # consent may have changed since enqueue
+
+    # Consent may have changed since enqueue. The skip must shrink the finish line:
+    # total_count was set when this job was queued, and finalize compares it against
+    # sent+failed — a silent skip would leave the campaign in "sending" forever.
+    unless contact.opt_in_status == "opted_in"
+      Campaign.update_counters(campaign.id, total_count: -1)
+      finalize(campaign)
+      return
+    end
 
     template = campaign.message_template
     result = Whatsapp::Client.for(campaign.workspace).send_template(
@@ -47,6 +55,10 @@ class CampaignSendJob < ApplicationJob
     MockLifecycleJob.perform_later(message.id) unless campaign.workspace.live?
 
     finalize(campaign)
+  rescue ActiveRecord::RecordNotUnique
+    # A racing duplicate job won the unique (campaign_id, contact_id) index —
+    # its row and counter bump stand; this one has nothing left to record.
+    nil
   end
 
   private

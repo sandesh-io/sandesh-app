@@ -53,11 +53,19 @@ class WebhookProcessJob < ApplicationJob
     )
   end
 
+  # WhatsApp-level marketing opt-out: Meta fails the send and tells us the user
+  # stopped marketing messages in-app. That's an opt-out signal as binding as STOP.
+  META_MARKETING_OPTOUT_CODE = 131050
+
   def process_statuses(statuses)
     statuses.each do |st|
       message = Message.find_by(wa_message_id: st["id"]) or next
       before = message.status
       message.advance_status!(st["status"])
+
+      if st["status"] == "failed"
+        record_failure_details(message, st, advanced: message.status != before)
+      end
       next if message.campaign_id.nil? || message.status == before
 
       case message.status
@@ -66,6 +74,26 @@ class WebhookProcessJob < ApplicationJob
       when "failed" then Campaign.update_counters(message.campaign_id, failed_count: 1)
       end
     end
+  end
+
+  # Keep Meta's error verdict — without the code, a frequency-cap failure (131049)
+  # and a hard opt-out (131050) look identical to "message failed".
+  def record_failure_details(message, st, advanced:)
+    error = Array(st["errors"]).first || {}
+    code = error["code"]
+    detail = [ code, error["title"].presence || error["message"].presence ].compact.join(": ").presence
+
+    if advanced
+      message.update!(error_message: detail) if detail && message.error_message.blank?
+    else
+      # Late failed receipt suppressed by the forward-only guard — keep a trace so
+      # the raw receipt history stays reconstructable for compliance reporting.
+      Rails.logger.info("WebhookProcessJob: suppressed late failed receipt for #{message.wa_message_id} (#{detail || 'no error detail'})")
+    end
+
+    return unless code.to_i == META_MARKETING_OPTOUT_CODE
+    contact = message.contact
+    contact.opt_out!(source: "meta_marketing_optout") unless contact.opt_in_status == "opted_out"
   end
 
   def process_inbound(workspace, value)
@@ -93,7 +121,7 @@ class WebhookProcessJob < ApplicationJob
         c.opt_in_status = "unknown"
       end
 
-      body = im.dig("text", "body") || "[non-text message]"
+      body = inbound_body(im)
 
       # Idempotent: Meta retries webhooks and jobs retry — the unique wa_message_id index
       # would otherwise raise on a duplicate and wedge the retry loop.
@@ -103,11 +131,35 @@ class WebhookProcessJob < ApplicationJob
         m.body = body
         m.status = "delivered"
       end
+
+      # Opt-out runs OUTSIDE the new-record guard: if a previous attempt stored the
+      # message but died before opting out, the retry must still honour the STOP —
+      # dropping an unsubscribe permanently is a legal violation, not a dupe.
+      if opt_out_signal?(im, body) && contact.opt_in_status != "opted_out"
+        contact.opt_out!(source: "inbound_keyword")
+      end
       next unless message.previously_new_record? # already processed this exact inbound
 
       contact.update!(last_inbound_at: Time.current)
-      contact.opt_out! if body.match?(/\A\s*stop\s*\z/i) # honour STOP immediately
       AutoReplyJob.perform_later(message.id) if workspace.auto_reply_enabled?
     end
+  end
+
+  # A tapped quick-reply button (the template's "Stop" button) arrives as type
+  # "button" / "interactive", not "text" — reading only text.body would render an
+  # advertised unsubscribe button non-functional.
+  def inbound_body(im)
+    im.dig("text", "body") ||
+      im.dig("button", "text") ||
+      im.dig("interactive", "button_reply", "title") ||
+      "[non-text message]"
+  end
+
+  # Check the visible text AND the button payload — Meta sends the developer-set
+  # payload alongside the label, and either can carry the opt-out intent.
+  def opt_out_signal?(im, body)
+    Contact.opt_out_message?(body) ||
+      Contact.opt_out_message?(im.dig("button", "payload")) ||
+      Contact.opt_out_message?(im.dig("interactive", "button_reply", "id"))
   end
 end

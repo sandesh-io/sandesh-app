@@ -28,9 +28,9 @@ module V1
         },
 
         # conversations needing an owner (up to 5) — actionable list
-        needs_attention: ws.conversations.unassigned.where.not(status: "resolved").by_activity.limit(5).map do |c|
-          last = c.contact.messages.max_by(&:created_at)
-          { id: c.id, name: c.contact.name, snippet: last&.body, at: last&.created_at, unread: c.unread_count }
+        needs_attention: ws.conversations.unassigned.where.not(status: "resolved").by_activity.includes(:contact).limit(5).map do |c|
+          last = c.contact.messages.order(:created_at).last
+          { id: c.id, contact_id: c.contact_id, name: c.contact.name, snippet: last&.body, at: last&.created_at, unread: c.unread_count }
         end,
 
         # 7-day outbound activity for the trend chart (oldest → newest)

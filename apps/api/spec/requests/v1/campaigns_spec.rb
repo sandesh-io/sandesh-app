@@ -92,6 +92,47 @@ RSpec.describe "V1::Campaigns" do
       expect(campaign.reload.status).to eq("sending")
     end
 
+    # Regression: total_count is the finish line CampaignSendJob checks. The audience
+    # can shrink while paused (opt-outs, deletions) — a stale pre-pause total strands
+    # the campaign in "sending" forever.
+    it "recomputes total_count on resume as already-messaged + remaining audience" do
+      already = create(:contact, workspace:, tags: %w[promo])
+      create(:message, workspace:, campaign:, contact: already, direction: "outbound")
+      2.times { create(:contact, workspace:, tags: %w[promo]) }
+      campaign.update!(status: "paused", audience_tags: %w[promo], total_count: 9) # stale finish line
+
+      expect {
+        post "/v1/campaigns/#{campaign.id}/resume", headers: auth_headers(user)
+      }.to have_enqueued_job(CampaignSendJob).exactly(2).times
+
+      expect(campaign.reload).to have_attributes(status: "sending", total_count: 3)
+    end
+
+    it "completes immediately when the remaining audience shrank to zero" do
+      already = create(:contact, workspace:, tags: %w[promo])
+      create(:message, workspace:, campaign:, contact: already, direction: "outbound")
+      campaign.update!(status: "paused", audience_tags: %w[promo])
+      already.opt_out!(source: "agent") # nobody left to send to
+
+      expect {
+        post "/v1/campaigns/#{campaign.id}/resume", headers: auth_headers(user)
+      }.not_to have_enqueued_job(CampaignSendJob)
+
+      expect(campaign.reload).to have_attributes(status: "completed", total_count: 1)
+      expect(campaign.completed_at).to be_present
+    end
+
+    it "422s a resume on a campaign that is not paused" do
+      campaign.update!(status: "sending")
+
+      expect {
+        post "/v1/campaigns/#{campaign.id}/resume", headers: auth_headers(user)
+      }.not_to have_enqueued_job(CampaignSendJob)
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to match(/paused/)
+    end
+
     it "cancels a sending campaign" do
       post "/v1/campaigns/#{campaign.id}/cancel", headers: auth_headers(user)
       expect(campaign.reload.status).to eq("canceled")

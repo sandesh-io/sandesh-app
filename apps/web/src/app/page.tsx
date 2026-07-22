@@ -95,7 +95,7 @@ export default function DashboardPage() {
                 <ul className="space-y-1">
                   {data.needs_attention.map((c) => (
                     <li key={c.id}>
-                      <Link href={`/inbox?contact=${c.id}`} className="springy flex items-center gap-2.5 rounded-2xl px-3 py-2 hover:bg-subtle">
+                      <Link href={`/inbox?contact=${c.contact_id}`} className="springy flex items-center gap-2.5 rounded-2xl px-3 py-2 hover:bg-subtle">
                         <span aria-hidden className="flex size-8 shrink-0 items-center justify-center rounded-full bg-accent/15 text-sm font-semibold text-accent-strong">{c.name.charAt(0).toUpperCase()}</span>
                         <div className="min-w-0 flex-1">
                           <p className="truncate text-sm font-medium text-ink">{c.name}</p>

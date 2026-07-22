@@ -29,6 +29,15 @@ RSpec.describe CampaignSendJob do
     expect(campaign.messages.count).to eq(0)
   end
 
+  # Regression: total_count is the finish line finalize checks — a silent skip
+  # would leave the campaign stuck in "sending" forever.
+  it "shrinks the finish line for a consent skip so the campaign still finalizes" do
+    contact.opt_out!
+    described_class.perform_now(campaign.id, contact.id)
+    expect(campaign.reload).to have_attributes(total_count: 0, status: "completed")
+    expect(campaign.completed_at).to be_present
+  end
+
   describe "live-mode Meta errors" do
     let(:workspace) { create(:workspace, :live, phone_number_id: "555001", access_token: "tok") }
     let(:endpoint) { "https://graph.facebook.com/v25.0/555001/messages" }

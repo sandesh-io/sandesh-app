@@ -15,6 +15,17 @@ module V1
       }
     end
 
+    # POST /v1/conversations  body: { contact_id }
+    # Opens (or reuses) the thread for a contact. Contacts who have never messaged in
+    # have no conversation row yet, so "Message this person" needs a way to start one.
+    def create
+      contact = current_workspace.contacts.find(params[:contact_id])
+      # create_or_find_by!: two simultaneous "Message this person" clicks race the
+      # unique (workspace_id, contact_id) index — this absorbs the collision.
+      convo = current_workspace.conversations.create_or_find_by!(contact_id: contact.id)
+      render json: detail(convo), status: convo.previously_new_record? ? :created : :ok
+    end
+
     def show
       convo = find_convo
       render json: {
@@ -41,6 +52,9 @@ module V1
         contact:, direction: "outbound", body:,
         status: result.ok? ? "sent" : "failed", wa_message_id: result.wa_message_id, error_message: result.error
       )
+      # Mock mode has no Meta webhooks, so nothing else would ever move this off
+      # "sent" — the simulation has to stand in for the receipts.
+      MockLifecycleJob.perform_later(message.id) if result.ok? && !current_workspace.live?
       render json: message, status: result.ok? ? :created : :bad_gateway
     end
 
@@ -67,7 +81,14 @@ module V1
     # PATCH /v1/conversations/:id/assign  body: { user_id | "me" | null }
     def assign
       convo = find_convo
-      user_id = params[:user_id] == "me" ? current_user.id : params[:user_id].presence
+      # Resolve through the workspace's own users: an unscoped id would hand a
+      # customer conversation to someone in another tenant. Unknown id → 404.
+      user_id =
+        if params[:user_id] == "me"
+          current_user.id
+        elsif params[:user_id].present?
+          current_workspace.users.find(params[:user_id]).id
+        end
       convo.update!(assigned_user_id: user_id)
       render json: detail(convo)
     end

@@ -7,6 +7,16 @@ class Contact < ApplicationRecord
   OPT_IN_STATUSES = %w[opted_in opted_out unknown].freeze
   CSW_DURATION = 24.hours # Cloud API customer-service window
 
+  # Opt-out keywords honoured on any inbound message — the telco/Meta standard set
+  # plus the plain-English wording AU/UK customers actually send. Matched against the
+  # WHOLE message so "stop by the shop tomorrow" never opts anyone out.
+  OPT_OUT_KEYWORDS = %w[stop stopall unsubscribe unsub cancel end quit optout revoke].freeze
+  OPT_OUT_REGEX = /\A\s*(?:#{Regexp.union(OPT_OUT_KEYWORDS).source}|opt[\s-]?out|remove\s+me)[.!]*\s*\z/i
+
+  def self.opt_out_message?(body)
+    body.to_s.match?(OPT_OUT_REGEX)
+  end
+
   # Set by the consent transition methods so the audit event carries the right
   # source; falls back to opt_in_source for opt-ins recorded on create/import.
   attr_accessor :consent_source

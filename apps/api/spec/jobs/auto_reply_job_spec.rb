@@ -24,6 +24,14 @@ RSpec.describe AutoReplyJob do
     expect(contact.messages.outbound.count).to eq(0)
   end
 
+  # Regression: the guard now uses Contact.opt_out_message?, not a bare STOP regex —
+  # chatting back to any unsubscribe wording undermines the opt-out.
+  it "stays silent on every opt-out phrasing, not just STOP" do
+    unsub = create(:message, workspace:, contact:, direction: "inbound", body: "unsubscribe", status: "delivered")
+    described_class.perform_now(unsub.id)
+    expect(contact.messages.outbound.count).to eq(0)
+  end
+
   it "does not double-reply on retry" do
     described_class.perform_now(inbound.id)
     described_class.perform_now(inbound.id)
