@@ -40,6 +40,11 @@ module V1
 
       user = User.find_by(email:)
       if user&.authenticate(params[:password].to_s)
+        # Right password, but the operator pulled the plug on this tenant.
+        if user.workspace.suspended?
+          return render json: { error: "This workspace is suspended." }, status: :forbidden
+        end
+
         THROTTLE_STORE.delete(email_failure_key(email))
         render json: session_payload(user)
       else

@@ -5,8 +5,12 @@ class Workspace < ApplicationRecord
   has_many :contacts, dependent: :destroy
   has_many :conversations, dependent: :destroy
   has_many :canned_replies, dependent: :destroy
-  has_many :message_templates, dependent: :destroy
+  # Campaigns must go before templates: MessageTemplate restricts destroy while
+  # campaigns reference it, and dependent-destroy runs in declaration order — the
+  # reverse order silently aborts each template destroy, then the workspace row
+  # delete dies on the message_templates FK.
   has_many :campaigns, dependent: :destroy
+  has_many :message_templates, dependent: :destroy
   has_many :messages, dependent: :destroy
   has_many :segments, dependent: :destroy
 
@@ -28,6 +32,17 @@ class Workspace < ApplicationRecord
   def live? = !force_mock? && credentials.configured?
 
   def credentials = Whatsapp::Credentials.for(self)
+
+  # Operator-console kill switch: a suspended workspace's users cannot log in.
+  def suspended? = suspended_at.present?
+
+  def suspend!
+    update!(suspended_at: suspended_at || Time.current)
+  end
+
+  def unsuspend!
+    update!(suspended_at: nil)
+  end
 
   # A botched live setup: some credentials present but not enough to send.
   # Distinct from a clean mock workspace (nothing configured, clearly demoing) —

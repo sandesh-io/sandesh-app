@@ -18,6 +18,18 @@ FactoryBot.define do
     role { "owner" }
   end
 
+  factory :admin_user do
+    name { "Platform Operator" }
+    sequence(:email) { |n| "admin#{n}@sandesh.dev" }
+    password { "password1234" }
+    role { "super_admin" }
+  end
+
+  factory :admin_audit_log do
+    admin_user
+    action { "workspace.update" }
+  end
+
   factory :contact do
     workspace
     name { Faker::Name.name }

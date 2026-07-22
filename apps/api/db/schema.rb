@@ -10,9 +10,33 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_07_22_062348) do
+ActiveRecord::Schema[8.1].define(version: 2026_07_22_100002) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
+
+  create_table "admin_audit_logs", force: :cascade do |t|
+    t.string "action", null: false
+    t.bigint "admin_user_id", null: false
+    t.datetime "created_at", null: false
+    t.string "ip"
+    t.jsonb "metadata", default: {}, null: false
+    t.bigint "target_id"
+    t.string "target_type"
+    t.index ["admin_user_id", "created_at"], name: "index_admin_audit_logs_on_admin_user_id_and_created_at"
+    t.index ["target_type", "target_id"], name: "index_admin_audit_logs_on_target_type_and_target_id"
+  end
+
+  create_table "admin_users", force: :cascade do |t|
+    t.datetime "created_at", null: false
+    t.string "email", null: false
+    t.string "name", null: false
+    t.string "password_digest", null: false
+    t.string "role", default: "super_admin", null: false
+    t.datetime "updated_at", null: false
+    t.index ["email"], name: "index_admin_users_on_email", unique: true
+    t.check_constraint "email::text = lower(email::text)", name: "admin_users_email_lower_check"
+    t.check_constraint "role::text = ANY (ARRAY['super_admin'::character varying, 'staff'::character varying]::text[])", name: "admin_users_role_check"
+  end
 
   create_table "campaigns", force: :cascade do |t|
     t.string "audience_tag"
@@ -361,6 +385,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_22_062348) do
     t.string "name", null: false
     t.string "phone_number_id"
     t.string "quality_rating", default: "GREEN", null: false
+    t.datetime "suspended_at"
     t.datetime "token_verified_at"
     t.datetime "updated_at", null: false
     t.string "waba_id"
@@ -369,6 +394,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_22_062348) do
     t.check_constraint "quality_rating::text = ANY (ARRAY['GREEN'::character varying::text, 'YELLOW'::character varying::text, 'RED'::character varying::text])", name: "workspaces_quality_check"
   end
 
+  add_foreign_key "admin_audit_logs", "admin_users"
   add_foreign_key "campaigns", "message_templates"
   add_foreign_key "campaigns", "workspaces"
   add_foreign_key "canned_replies", "workspaces"

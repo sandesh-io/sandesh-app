@@ -53,6 +53,10 @@ module V1
     def accept
       invite = Invitation.find_by(token: params[:token])
       return render json: { error: "This invite link is invalid or has expired." }, status: :unprocessable_entity unless invite&.active?
+      # Accepting an invite mints a fresh token — same suspension gate as login.
+      if invite.workspace.suspended?
+        return render json: { error: "This workspace is suspended." }, status: :forbidden
+      end
       if User.exists?(email: invite.email)
         return render json: { error: "An account with this email already exists — please sign in instead." }, status: :unprocessable_entity
       end

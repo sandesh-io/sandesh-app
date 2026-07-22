@@ -16,6 +16,10 @@ class CampaignSendJob < ApplicationJob
     campaign = Campaign.find(campaign_id)
     contact = Contact.find(contact_id)
     return unless campaign.status == "sending" # paused / canceled mid-send → stop
+    # Operator kill switch: a suspended workspace sends nothing. The campaign
+    # stays visibly frozen in "sending" — resuming after unsuspension is a
+    # deliberate operator/tenant decision, not an automatic one.
+    return if campaign.workspace.suspended?
     return if campaign.messages.exists?(contact_id: contact.id)
 
     # Consent may have changed since enqueue. The skip must shrink the finish line:

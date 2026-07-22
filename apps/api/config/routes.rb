@@ -66,6 +66,18 @@ Rails.application.routes.draw do
     resources :segments, only: %i[index create update destroy]
   end
 
+  # Operator console: separate admin identity, cross-tenant by design.
+  namespace :admin do
+    post "auth/login", to: "auth#login"
+    get "auth/me", to: "auth#me"
+    resources :workspaces, only: %i[index show update destroy] do
+      member do
+        post :suspend
+        post :unsuspend
+      end
+    end
+  end
+
   # Meta webhook: GET = verify handshake, POST = events (unauthenticated by design)
   get "webhooks/whatsapp", to: "webhooks/whatsapp#verify"
   post "webhooks/whatsapp", to: "webhooks/whatsapp#receive"
