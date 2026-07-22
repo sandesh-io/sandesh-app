@@ -46,6 +46,19 @@ RSpec.describe "V1::Campaigns" do
       expect(response.parsed_body["status"]).to eq("scheduled")
     end
 
+    it "refuses a template blocked by the platform (regression)" do
+      template.block!("Prohibited product")
+      create(:contact, workspace:, tags: %w[promo])
+
+      expect {
+        post "/v1/campaigns", params: { name: "x", message_template_id: template.id, audience_tags: %w[promo], variable_values: [ "", "10%" ] },
+             headers: auth_headers(user), as: :json
+      }.not_to change(Campaign, :count)
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to eq("This template has been blocked by the platform.")
+    end
+
     it "refuses an empty audience" do
       post "/v1/campaigns", params: { name: "x", message_template_id: template.id, audience_tags: %w[nobody] },
            headers: auth_headers(user), as: :json
@@ -120,6 +133,22 @@ RSpec.describe "V1::Campaigns" do
 
       expect(campaign.reload).to have_attributes(status: "completed", total_count: 1)
       expect(campaign.completed_at).to be_present
+    end
+
+    # Regression: without this check resume flips to "sending", every job no-ops
+    # on the blocked template, and the campaign silently freezes.
+    it "422s a resume once the template was blocked by the platform" do
+      create(:contact, workspace:, tags: %w[promo])
+      campaign.update!(status: "paused", audience_tags: %w[promo])
+      template.block!("Prohibited product")
+
+      expect {
+        post "/v1/campaigns/#{campaign.id}/resume", headers: auth_headers(user)
+      }.not_to have_enqueued_job(CampaignSendJob)
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to eq("This template has been blocked by the platform.")
+      expect(campaign.reload.status).to eq("paused")
     end
 
     it "422s a resume on a campaign that is not paused" do

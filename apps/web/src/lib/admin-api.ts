@@ -98,6 +98,68 @@ export interface AdminWorkspacesIndex {
   };
 }
 
+export interface AdminUserRow {
+  id: number;
+  name: string;
+  email: string;
+  role: string;
+  disabled: boolean;
+  workspace: { id: number; name: string };
+  created_at: string;
+}
+
+export interface AdminUsersIndex {
+  users: AdminUserRow[];
+  page: number;
+  per_page: number;
+  total: number;
+}
+
+export interface AdminUserDetail extends AdminUserRow {
+  disabled_at: string | null;
+}
+
+export type AdminTemplateStatus = "draft" | "pending" | "approved" | "rejected" | "paused";
+
+export interface AdminTemplateButton {
+  type: "quick_reply" | "url" | "phone";
+  text: string;
+  url?: string;
+  phone?: string;
+}
+
+export interface AdminTemplateRow {
+  id: number;
+  name: string;
+  language: string;
+  category: string;
+  status: AdminTemplateStatus;
+  quality_rating: string | null;
+  blocked: boolean;
+  workspace: { id: number; name: string };
+  created_at: string;
+}
+
+export interface AdminTemplatesIndex {
+  templates: AdminTemplateRow[];
+  page: number;
+  per_page: number;
+  total: number;
+}
+
+export interface AdminTemplateDetail extends AdminTemplateRow {
+  body: string;
+  header_type: string | null;
+  header_text: string | null;
+  footer_text: string | null;
+  buttons: AdminTemplateButton[];
+  variables: string[];
+  sample_values: string[];
+  rejected_reason: string | null;
+  blocked_at: string | null;
+  blocked_reason: string | null;
+}
+
 export interface AdminWorkspaceDetail {
   id: number;
   name: string;

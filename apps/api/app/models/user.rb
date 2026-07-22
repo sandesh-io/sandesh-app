@@ -33,4 +33,19 @@ class User < ApplicationRecord
   def owner?
     role == "owner"
   end
+
+  # Operator take-down of one account (admin console). Enforced per-request in
+  # authenticate! and at login — tokens are stateless, so a flag check at every
+  # entry point is the only way a disable takes effect immediately.
+  def disabled?
+    disabled_at.present?
+  end
+
+  def disable!
+    update!(disabled_at: disabled_at || Time.current)
+  end
+
+  def enable!
+    update!(disabled_at: nil)
+  end
 end

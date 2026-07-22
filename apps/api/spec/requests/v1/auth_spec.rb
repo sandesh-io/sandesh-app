@@ -40,6 +40,15 @@ RSpec.describe "V1::Auth" do
       expect(response.parsed_body["token"]).to be_nil
     end
 
+    it "403s a correct login for a disabled account (regression)" do
+      user.disable!
+
+      post "/v1/auth/login", params: { email: "a@b.com", password: "password1234" }
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body["error"]).to eq("This account is disabled.")
+      expect(response.parsed_body["token"]).to be_nil
+    end
+
     describe "rate limiting" do
       it "429s the 7th attempt for the same email within the window" do
         6.times { post "/v1/auth/login", params: { email: "a@b.com", password: "wrong-guess" } }

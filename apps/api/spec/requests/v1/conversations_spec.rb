@@ -122,6 +122,19 @@ RSpec.describe "V1::Conversations" do
 
       expect(response).to have_http_status(:unprocessable_entity)
     end
+
+    it "refuses a template blocked by the platform (regression)" do
+      template.block!("Prohibited product")
+      contact = create(:contact, workspace:)
+      convo = workspace.conversations.create!(contact:)
+
+      post "/v1/conversations/#{convo.id}/send_template",
+           params: { message_template_id: template.id }, headers: auth_headers(user)
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to eq("This template has been blocked by the platform.")
+      expect(contact.messages.count).to eq(0)
+    end
   end
 
   describe "POST /v1/conversations/:id/reply" do

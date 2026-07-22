@@ -31,6 +31,14 @@ RSpec.describe CampaignSendJob do
     expect(campaign.reload.status).to eq("sending") # frozen, not silently completed
   end
 
+  it "sends nothing once the template is blocked mid-send (operator take-down)" do
+    template.block!("Prohibited product")
+    described_class.perform_now(campaign.id, contact.id)
+
+    expect(campaign.messages.count).to eq(0)
+    expect(campaign.reload.status).to eq("sending") # frozen, like a suspension
+  end
+
   it "skips contacts whose consent changed after enqueue" do
     contact.opt_out!
     described_class.perform_now(campaign.id, contact.id)

@@ -43,25 +43,32 @@ module Admin
       render json: detail(workspace)
     end
 
-    # PATCH /admin/workspaces/:id — force_mock toggle (and rename)
+    # PATCH /admin/workspaces/:id — force_mock toggle (and rename). Change +
+    # audit commit together: no unaudited mutations.
     def update
-      workspace.update!(params.permit(:force_mock, :name))
-      audit!("workspace.update", target: workspace,
-             metadata: { changes: workspace.previous_changes.slice("force_mock", "name") })
+      ActiveRecord::Base.transaction do
+        workspace.update!(params.permit(:force_mock, :name))
+        audit!("workspace.update", target: workspace,
+               metadata: { changes: workspace.previous_changes.slice("force_mock", "name") })
+      end
       render json: detail(workspace)
     end
 
     # POST /admin/workspaces/:id/suspend
     def suspend
-      workspace.suspend!
-      audit!("workspace.suspend", target: workspace)
+      ActiveRecord::Base.transaction do
+        workspace.suspend!
+        audit!("workspace.suspend", target: workspace)
+      end
       render json: detail(workspace)
     end
 
     # POST /admin/workspaces/:id/unsuspend
     def unsuspend
-      workspace.unsuspend!
-      audit!("workspace.unsuspend", target: workspace)
+      ActiveRecord::Base.transaction do
+        workspace.unsuspend!
+        audit!("workspace.unsuspend", target: workspace)
+      end
       render json: detail(workspace)
     end
 

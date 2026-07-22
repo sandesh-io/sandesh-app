@@ -67,6 +67,9 @@ module V1
       end
       template = current_workspace.message_templates.approved.find_by(id: params[:message_template_id])
       return render json: { error: "Pick an approved template." }, status: :unprocessable_entity if template.nil?
+      if template.blocked?
+        return render json: { error: "This template has been blocked by the platform." }, status: :unprocessable_entity
+      end
 
       values = Array(params[:variable_values]).map(&:to_s)
       result = Whatsapp::Client.for(current_workspace).send_template(contact:, template:, values:)

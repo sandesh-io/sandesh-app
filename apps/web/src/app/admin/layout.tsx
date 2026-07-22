@@ -8,6 +8,8 @@ import { AdminUser, clearAdminSession, getAdminToken, getStoredAdmin } from "@/l
 const NAV = [
   { href: "/admin", label: "Dashboard" },
   { href: "/admin/workspaces", label: "Workspaces" },
+  { href: "/admin/users", label: "Users" },
+  { href: "/admin/templates", label: "Templates" },
 ];
 
 // Operator wordmark — inverted mark so you always know you're in the

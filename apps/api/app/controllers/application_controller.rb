@@ -32,9 +32,12 @@ class ApplicationController < ActionController::API
     @current_user = token && User.from_token(token)
     return render json: { error: "Sign in to continue." }, status: :unauthorized unless @current_user
 
-    # Operator kill switch: tokens are stateless with a 30-day TTL, so suspension
-    # must be enforced per-request, not just at login.
-    if @current_user.workspace.suspended?
+    # Operator kill switches: tokens are stateless with a 30-day TTL, so
+    # suspension and account disabling must be enforced per-request, not just
+    # at login.
+    if @current_user.disabled?
+      render json: { error: "This account is disabled." }, status: :forbidden
+    elsif @current_user.workspace.suspended?
       render json: { error: "This workspace is suspended." }, status: :forbidden
     end
   end

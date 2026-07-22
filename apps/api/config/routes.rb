@@ -76,6 +76,18 @@ Rails.application.routes.draw do
         post :unsuspend
       end
     end
+    resources :users, only: %i[index show update] do
+      member do
+        post :disable
+        post :enable
+      end
+    end
+    resources :templates, only: %i[index show] do
+      member do
+        post :block
+        post :unblock
+      end
+    end
   end
 
   # Meta webhook: GET = verify handshake, POST = events (unauthenticated by design)
