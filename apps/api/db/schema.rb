@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_07_17_220000) do
+ActiveRecord::Schema[8.1].define(version: 2026_07_21_090000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -41,7 +41,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_17_220000) do
     t.index ["message_template_id"], name: "index_campaigns_on_message_template_id"
     t.index ["workspace_id", "scheduled_at"], name: "index_campaigns_on_workspace_id_and_scheduled_at", where: "(scheduled_at IS NOT NULL)"
     t.index ["workspace_id"], name: "index_campaigns_on_workspace_id"
-    t.check_constraint "status::text = ANY (ARRAY['draft'::character varying, 'scheduled'::character varying, 'sending'::character varying, 'paused'::character varying, 'completed'::character varying, 'failed'::character varying, 'canceled'::character varying]::text[])", name: "campaigns_status_check"
+    t.check_constraint "status::text = ANY (ARRAY['draft'::character varying::text, 'scheduled'::character varying::text, 'sending'::character varying::text, 'paused'::character varying::text, 'completed'::character varying::text, 'failed'::character varying::text, 'canceled'::character varying::text])", name: "campaigns_status_check"
   end
 
   create_table "canned_replies", force: :cascade do |t|
@@ -63,7 +63,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_17_220000) do
     t.bigint "workspace_id", null: false
     t.index ["contact_id"], name: "index_consent_events_on_contact_id"
     t.index ["workspace_id"], name: "index_consent_events_on_workspace_id"
-    t.check_constraint "event::text = ANY (ARRAY['opted_in'::character varying, 'opted_out'::character varying]::text[])", name: "consent_events_event_check"
+    t.check_constraint "event::text = ANY (ARRAY['opted_in'::character varying::text, 'opted_out'::character varying::text])", name: "consent_events_event_check"
   end
 
   create_table "contacts", force: :cascade do |t|
@@ -80,7 +80,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_17_220000) do
     t.index ["tags"], name: "index_contacts_on_tags", using: :gin
     t.index ["workspace_id", "wa_id"], name: "index_contacts_on_workspace_id_and_wa_id", unique: true
     t.index ["workspace_id"], name: "index_contacts_on_workspace_id"
-    t.check_constraint "opt_in_status::text = ANY (ARRAY['opted_in'::character varying, 'opted_out'::character varying, 'unknown'::character varying]::text[])", name: "contacts_opt_in_check"
+    t.check_constraint "opt_in_status::text = ANY (ARRAY['opted_in'::character varying::text, 'opted_out'::character varying::text, 'unknown'::character varying::text])", name: "contacts_opt_in_check"
     t.check_constraint "wa_id::text ~ '^[0-9]{8,15}$'::text", name: "contacts_wa_id_format_check"
   end
 
@@ -111,7 +111,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_17_220000) do
     t.index ["workspace_id", "contact_id"], name: "index_conversations_on_workspace_id_and_contact_id", unique: true
     t.index ["workspace_id", "status"], name: "index_conversations_on_workspace_id_and_status"
     t.index ["workspace_id"], name: "index_conversations_on_workspace_id"
-    t.check_constraint "status::text = ANY (ARRAY['open'::character varying, 'pending'::character varying, 'snoozed'::character varying, 'resolved'::character varying]::text[])", name: "conversations_status_check"
+    t.check_constraint "status::text = ANY (ARRAY['open'::character varying::text, 'pending'::character varying::text, 'snoozed'::character varying::text, 'resolved'::character varying::text])", name: "conversations_status_check"
   end
 
   create_table "good_job_batches", id: :uuid, default: -> { "gen_random_uuid()" }, force: :cascade do |t|
@@ -230,8 +230,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_17_220000) do
     t.index ["workspace_id", "email"], name: "index_invitations_one_pending_per_email", unique: true, where: "((status)::text = 'pending'::text)"
     t.index ["workspace_id"], name: "index_invitations_on_workspace_id"
     t.check_constraint "email::text = lower(email::text)", name: "invitations_email_lower_check"
-    t.check_constraint "role::text = ANY (ARRAY['owner'::character varying, 'member'::character varying]::text[])", name: "invitations_role_check"
-    t.check_constraint "status::text = ANY (ARRAY['pending'::character varying, 'accepted'::character varying, 'revoked'::character varying]::text[])", name: "invitations_status_check"
+    t.check_constraint "role::text = ANY (ARRAY['owner'::character varying::text, 'member'::character varying::text])", name: "invitations_role_check"
+    t.check_constraint "status::text = ANY (ARRAY['pending'::character varying::text, 'accepted'::character varying::text, 'revoked'::character varying::text])", name: "invitations_status_check"
   end
 
   create_table "message_rates", force: :cascade do |t|
@@ -242,7 +242,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_17_220000) do
     t.integer "price_micros", null: false
     t.datetime "updated_at", null: false
     t.index ["category", "market", "effective_from"], name: "idx_message_rates_lookup", unique: true
-    t.check_constraint "category::text = ANY (ARRAY['MARKETING'::character varying, 'UTILITY'::character varying, 'AUTHENTICATION'::character varying]::text[])", name: "message_rates_category_check"
+    t.check_constraint "category::text = ANY (ARRAY['MARKETING'::character varying::text, 'UTILITY'::character varying::text, 'AUTHENTICATION'::character varying::text])", name: "message_rates_category_check"
     t.check_constraint "price_micros >= 0", name: "message_rates_price_check"
   end
 
@@ -266,9 +266,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_17_220000) do
     t.bigint "workspace_id", null: false
     t.index ["workspace_id", "name", "language"], name: "index_message_templates_on_workspace_id_and_name_and_language", unique: true
     t.index ["workspace_id"], name: "index_message_templates_on_workspace_id"
-    t.check_constraint "category::text = ANY (ARRAY['MARKETING'::character varying, 'UTILITY'::character varying, 'AUTHENTICATION'::character varying]::text[])", name: "templates_category_check"
-    t.check_constraint "header_type::text = ANY (ARRAY['none'::character varying, 'text'::character varying, 'image'::character varying, 'video'::character varying, 'document'::character varying]::text[])", name: "templates_header_type_check"
-    t.check_constraint "status::text = ANY (ARRAY['draft'::character varying, 'pending'::character varying, 'approved'::character varying, 'rejected'::character varying, 'paused'::character varying]::text[])", name: "templates_status_check"
+    t.check_constraint "category::text = ANY (ARRAY['MARKETING'::character varying::text, 'UTILITY'::character varying::text, 'AUTHENTICATION'::character varying::text])", name: "templates_category_check"
+    t.check_constraint "header_type::text = ANY (ARRAY['none'::character varying::text, 'text'::character varying::text, 'image'::character varying::text, 'video'::character varying::text, 'document'::character varying::text])", name: "templates_header_type_check"
+    t.check_constraint "status::text = ANY (ARRAY['draft'::character varying::text, 'pending'::character varying::text, 'approved'::character varying::text, 'rejected'::character varying::text, 'paused'::character varying::text])", name: "templates_status_check"
   end
 
   create_table "messages", force: :cascade do |t|
@@ -289,8 +289,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_17_220000) do
     t.index ["contact_id"], name: "index_messages_on_contact_id"
     t.index ["wa_message_id"], name: "index_messages_on_wa_message_id", unique: true, where: "(wa_message_id IS NOT NULL)"
     t.index ["workspace_id"], name: "index_messages_on_workspace_id"
-    t.check_constraint "direction::text = ANY (ARRAY['outbound'::character varying, 'inbound'::character varying]::text[])", name: "messages_direction_check"
-    t.check_constraint "status::text = ANY (ARRAY['queued'::character varying, 'sent'::character varying, 'delivered'::character varying, 'read'::character varying, 'failed'::character varying]::text[])", name: "messages_status_check"
+    t.check_constraint "direction::text = ANY (ARRAY['outbound'::character varying::text, 'inbound'::character varying::text])", name: "messages_direction_check"
+    t.check_constraint "status::text = ANY (ARRAY['queued'::character varying::text, 'sent'::character varying::text, 'delivered'::character varying::text, 'read'::character varying::text, 'failed'::character varying::text])", name: "messages_status_check"
   end
 
   create_table "notifications", force: :cascade do |t|
@@ -307,7 +307,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_17_220000) do
     t.index ["user_id", "read_at"], name: "index_notifications_on_user_id_and_read_at"
     t.index ["user_id"], name: "index_notifications_on_user_id"
     t.index ["workspace_id"], name: "index_notifications_on_workspace_id"
-    t.check_constraint "kind::text = ANY (ARRAY['campaign_completed'::character varying, 'member_joined'::character varying, 'inbound_message'::character varying, 'system'::character varying]::text[])", name: "notifications_kind_check"
+    t.check_constraint "kind::text = ANY (ARRAY['campaign_completed'::character varying::text, 'member_joined'::character varying::text, 'inbound_message'::character varying::text, 'system'::character varying::text])", name: "notifications_kind_check"
   end
 
   create_table "segments", force: :cascade do |t|
@@ -321,7 +321,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_17_220000) do
     t.bigint "workspace_id", null: false
     t.index ["workspace_id", "name"], name: "index_segments_on_workspace_id_and_name", unique: true
     t.index ["workspace_id"], name: "index_segments_on_workspace_id"
-    t.check_constraint "status::text = ANY (ARRAY['all'::character varying, 'opted_in'::character varying, 'opted_out'::character varying, 'unknown'::character varying]::text[])", name: "segments_status_check"
+    t.check_constraint "status::text = ANY (ARRAY['all'::character varying::text, 'opted_in'::character varying::text, 'opted_out'::character varying::text, 'unknown'::character varying::text])", name: "segments_status_check"
   end
 
   create_table "users", force: :cascade do |t|
@@ -335,7 +335,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_17_220000) do
     t.index ["email"], name: "index_users_on_email", unique: true
     t.index ["workspace_id"], name: "index_users_on_workspace_id"
     t.check_constraint "email::text = lower(email::text)", name: "users_email_lower_check"
-    t.check_constraint "role::text = ANY (ARRAY['owner'::character varying, 'member'::character varying]::text[])", name: "users_role_check"
+    t.check_constraint "role::text = ANY (ARRAY['owner'::character varying::text, 'member'::character varying::text])", name: "users_role_check"
   end
 
   create_table "webhook_events", force: :cascade do |t|
@@ -349,18 +349,23 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_17_220000) do
   end
 
   create_table "workspaces", force: :cascade do |t|
+    t.text "access_token"
     t.boolean "auto_reply_enabled", default: false, null: false
     t.jsonb "auto_reply_rules", default: [], null: false
+    t.string "business_phone_number"
     t.text "business_profile"
     t.datetime "created_at", null: false
+    t.boolean "force_mock", default: false, null: false
     t.string "mode", default: "mock", null: false
     t.string "name", null: false
     t.string "phone_number_id"
     t.string "quality_rating", default: "GREEN", null: false
+    t.datetime "token_verified_at"
     t.datetime "updated_at", null: false
     t.string "waba_id"
-    t.check_constraint "mode::text = ANY (ARRAY['mock'::character varying, 'live'::character varying]::text[])", name: "workspaces_mode_check"
-    t.check_constraint "quality_rating::text = ANY (ARRAY['GREEN'::character varying, 'YELLOW'::character varying, 'RED'::character varying]::text[])", name: "workspaces_quality_check"
+    t.index ["phone_number_id"], name: "index_workspaces_on_phone_number_id", unique: true, where: "(phone_number_id IS NOT NULL)"
+    t.check_constraint "mode::text = ANY (ARRAY['mock'::character varying::text, 'live'::character varying::text])", name: "workspaces_mode_check"
+    t.check_constraint "quality_rating::text = ANY (ARRAY['GREEN'::character varying::text, 'YELLOW'::character varying::text, 'RED'::character varying::text])", name: "workspaces_quality_check"
   end
 
   add_foreign_key "campaigns", "message_templates"

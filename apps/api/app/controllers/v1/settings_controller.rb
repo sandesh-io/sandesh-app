@@ -4,7 +4,7 @@ module V1
       render json: serialize(current_workspace)
     end
 
-    # PATCH /v1/settings — auto-reply configuration
+    # PATCH /v1/settings — auto-reply configuration + WhatsApp connection
     def update
       ws = current_workspace
       ws.auto_reply_enabled = ActiveModel::Type::Boolean.new.cast(params[:auto_reply_enabled]) if params.key?(:auto_reply_enabled)
@@ -14,21 +14,37 @@ module V1
           { "keywords" => Array(r[:keywords]).map(&:to_s).reject(&:blank?), "reply" => r[:reply].to_s }
         end.reject { |r| r["keywords"].empty? || r["reply"].blank? }
       end
+
+      # WhatsApp connection. The token is write-only: accepted here, never serialized back.
+      ws.phone_number_id = params[:phone_number_id].presence if params.key?(:phone_number_id)
+      ws.waba_id = params[:waba_id].presence if params.key?(:waba_id)
+      ws.force_mock = ActiveModel::Type::Boolean.new.cast(params[:force_mock]) if params.key?(:force_mock)
+      if params.key?(:access_token)
+        ws.access_token = params[:access_token].presence
+        ws.token_verified_at = nil # a new (or cleared) token is unverified until proven
+      end
+
       ws.save!
       render json: serialize(ws)
+    rescue ActiveRecord::RecordNotUnique
+      render json: { error: "That phone number ID is already connected to another workspace." }, status: :unprocessable_entity
     end
 
     private
 
     def serialize(ws)
-      live = ws.live? && ENV["WHATSAPP_TOKEN"].present?
+      creds = ws.credentials
       {
-        mode: live ? "live" : "mock",
-        phone_number_id: ws.phone_number_id.to_s,
-        waba_id: ws.waba_id.to_s,
-        has_token: ENV["WHATSAPP_TOKEN"].present?, # token itself never leaves the server
+        mode: ws.live? ? "live" : "mock",
+        force_mock: ws.force_mock,
+        phone_number_id: creds.phone_number_id.to_s,
+        waba_id: creds.waba_id.to_s,
+        business_phone_number: ws.business_phone_number.to_s,
+        has_token: creds.access_token.present?, # token itself never leaves the server
+        connection_source: Whatsapp::Credentials.source_for(ws),
+        token_verified_at: ws.token_verified_at,
         quality_rating: ws.quality_rating,
-        messaging_tier: live ? "1K customers/24h (Tier 1)" : "250 customers/24h (unverified)",
+        messaging_tier: ws.live? ? "1K customers/24h (Tier 1)" : "250 customers/24h (unverified)",
         auto_reply_enabled: ws.auto_reply_enabled,
         business_profile: ws.business_profile.to_s,
         auto_reply_rules: ws.auto_reply_rules,
