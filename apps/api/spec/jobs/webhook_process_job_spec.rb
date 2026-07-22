@@ -109,15 +109,37 @@ RSpec.describe WebhookProcessJob do
       described_class.perform_now(event.id)
       expect(message.reload.status).to eq("delivered")
     end
+  end
 
-    it "skips template status updates without erroring (handled by template sync)" do
-      event = WebhookEvent.ingest!(dedupe_key: SecureRandom.hex, payload: {
+  describe "template status updates" do
+    def status_event(event_name, template_id, reason: nil)
+      WebhookEvent.ingest!(dedupe_key: SecureRandom.hex, payload: {
         "entry" => [ { "changes" => [ {
           "field" => "message_template_status_update",
-          "value" => { "event" => "APPROVED", "message_template_id" => 123 }
+          "value" => { "event" => event_name, "message_template_id" => template_id, "reason" => reason }.compact
         } ] } ]
       })
+    end
 
+    it "drives a template pending → approved → rejected from Meta's verdicts" do
+      template = create(:message_template, workspace:, status: "pending", meta_template_id: "meta-77")
+
+      described_class.perform_now(status_event("APPROVED", "meta-77").id)
+      expect(template.reload).to have_attributes(status: "approved", rejected_reason: nil)
+
+      described_class.perform_now(status_event("REJECTED", "meta-77", reason: "INVALID_FORMAT").id)
+      expect(template.reload).to have_attributes(status: "rejected", rejected_reason: "INVALID_FORMAT")
+    end
+
+    it "records the pause reason so the UI can explain it" do
+      template = create(:message_template, workspace:, status: "approved", meta_template_id: "meta-88")
+
+      described_class.perform_now(status_event("PAUSED", "meta-88", reason: "Negative feedback").id)
+      expect(template.reload).to have_attributes(status: "paused", rejected_reason: "Negative feedback")
+    end
+
+    it "ignores verdicts for unknown templates without erroring" do
+      event = status_event("APPROVED", "meta-nobody")
       described_class.perform_now(event.id)
       expect(event.reload.processed_at).to be_present
       expect(event.processing_error).to be_nil
