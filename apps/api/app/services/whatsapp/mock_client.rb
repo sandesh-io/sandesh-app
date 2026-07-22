@@ -9,11 +9,12 @@ module Whatsapp
 
     def send_template(contact:, template:, values:) = fake_success
     def send_text(contact:, body:) = fake_success
+    def mark_read(wa_message_id) = fake_success
 
     private
 
     def fake_success
-      Client::Result.new(ok: true, wa_message_id: "wamid.mock.#{SecureRandom.hex(8)}", error: nil)
+      Client::Result.new(ok: true, wa_message_id: "wamid.mock.#{SecureRandom.hex(8)}", error: nil, error_code: nil)
     end
   end
 end

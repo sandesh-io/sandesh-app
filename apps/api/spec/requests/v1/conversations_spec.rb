@@ -5,13 +5,26 @@ RSpec.describe "V1::Conversations" do
   let(:workspace) { user.workspace }
   let!(:template) { create(:message_template, workspace:) }
 
+  describe "PATCH /v1/conversations/:id/read" do
+    it "queues a read receipt for the latest inbound (blue ticks)" do
+      contact = create(:contact, workspace:)
+      convo = workspace.conversations.create!(contact:)
+      create(:message, workspace:, contact:, direction: "inbound", status: "delivered", wa_message_id: "wamid.in.9")
+
+      expect {
+        patch "/v1/conversations/#{convo.id}/read", headers: auth_headers(user)
+      }.to have_enqueued_job(MarkReadJob)
+      expect(response).to have_http_status(:ok)
+    end
+  end
+
   describe "POST /v1/conversations/:id/send_template" do
     it "sends an approved template to an opted-in contact outside the window" do
       contact = create(:contact, workspace:, last_inbound_at: nil) # window closed
       convo = workspace.conversations.create!(contact:)
 
       post "/v1/conversations/#{convo.id}/send_template",
-           params: { message_template_id: template.id, variable_values: ["", "10%"] },
+           params: { message_template_id: template.id, variable_values: [ "", "10%" ] },
            headers: auth_headers(user)
 
       expect(response).to have_http_status(:created)

@@ -1,7 +1,7 @@
 require "rails_helper"
 
 RSpec.describe AutoReplyJob do
-  let(:workspace) { create(:workspace, auto_reply_enabled: true, auto_reply_rules: [{ "keywords" => ["price"], "reply" => "From $49!" }]) }
+  let(:workspace) { create(:workspace, auto_reply_enabled: true, auto_reply_rules: [ { "keywords" => [ "price" ], "reply" => "From $49!" } ]) }
   let(:contact) { create(:contact, workspace:, last_inbound_at: Time.current) }
   let(:inbound) { create(:message, workspace:, contact:, direction: "inbound", body: "price?", status: "delivered") }
 

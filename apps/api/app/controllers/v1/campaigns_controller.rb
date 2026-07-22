@@ -30,6 +30,10 @@ module V1
     def create
       campaign = build_campaign
 
+      if current_workspace.connection_incomplete?
+        return render json: { error: "Your WhatsApp connection is incomplete — finish adding credentials in Settings (or switch on demo mode) before sending. Sends would otherwise be simulated while looking real." },
+                      status: :unprocessable_entity
+      end
       if campaign.message_template.nil?
         return render json: { error: "Pick a template." }, status: :unprocessable_entity
       end
