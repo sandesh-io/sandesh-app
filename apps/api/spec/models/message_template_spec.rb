@@ -9,7 +9,7 @@ RSpec.describe MessageTemplate do
 
   it "accepts a marketing template whose opt-out is a quick-reply button" do
     template = build(:message_template, body: "Huge sale, {{1}}! Visit us today.",
-                                        buttons: [{ "type" => "quick_reply", "text" => "Stop promotions" }])
+                                        buttons: [ { "type" => "quick_reply", "text" => "Stop promotions" } ])
     expect(template).to be_valid
   end
 
@@ -27,7 +27,7 @@ RSpec.describe MessageTemplate do
   describe "button validation" do
     it "rejects a URL button with no link and a call button with no phone" do
       t = build(:message_template, category: "UTILITY", body: "Hi",
-                                   buttons: [{ "type" => "url", "text" => "Go" }, { "type" => "phone", "text" => "Call" }])
+                                   buttons: [ { "type" => "url", "text" => "Go" }, { "type" => "phone", "text" => "Call" } ])
       expect(t).not_to be_valid
       expect(t.errors[:buttons].join).to match(/needs a link/).and match(/needs a phone/)
     end
@@ -42,7 +42,7 @@ RSpec.describe MessageTemplate do
   describe "#render" do
     it "substitutes variables and falls back to the contact name for blank {{1}}" do
       template = build(:message_template)
-      expect(template.render(["", "25%"], "Priya")).to eq(
+      expect(template.render([ "", "25%" ], "Priya")).to eq(
         "Hi Priya! Our sale is on — 25% off. Reply STOP to opt out."
       )
     end

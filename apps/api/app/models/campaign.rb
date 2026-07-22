@@ -51,7 +51,7 @@ class Campaign < ApplicationRecord
 
   def effective_audience_tags
     tags = audience_tags.presence || []
-    tags |= [audience_tag] if audience_tag.present? # back-compat with single-tag campaigns
+    tags |= [ audience_tag ] if audience_tag.present? # back-compat with single-tag campaigns
     tags.compact_blank
   end
 

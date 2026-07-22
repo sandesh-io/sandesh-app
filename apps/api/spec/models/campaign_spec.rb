@@ -47,7 +47,7 @@ RSpec.describe Campaign do
       past = create(:campaign, workspace:, message_template: template, status: "scheduled", scheduled_at: 1.minute.ago)
       create(:campaign, workspace:, message_template: template, status: "scheduled", scheduled_at: 1.hour.from_now)
       create(:campaign, workspace:, message_template: template, status: "draft")
-      expect(Campaign.due.pluck(:id)).to eq([past.id])
+      expect(Campaign.due.pluck(:id)).to eq([ past.id ])
     end
   end
 end

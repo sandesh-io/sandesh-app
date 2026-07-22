@@ -7,7 +7,7 @@ RSpec.describe Ai::Responder do
            business_profile: "We sell shoes. Delivery is free in Sydney.",
            auto_reply_rules: [
              { "keywords" => %w[price cost], "reply" => "Prices start at $49 — full list at example.com/prices" },
-             { "keywords" => ["opening hours"], "reply" => "We're open 9-6 Mon-Sat." }
+             { "keywords" => [ "opening hours" ], "reply" => "We're open 9-6 Mon-Sat." }
            ])
   end
   let(:contact) { create(:contact, workspace:) }
