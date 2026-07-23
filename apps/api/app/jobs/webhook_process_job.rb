@@ -138,11 +138,32 @@ class WebhookProcessJob < ApplicationJob
       if opt_out_signal?(im, body) && contact.opt_in_status != "opted_out"
         contact.opt_out!(source: "inbound_keyword")
       end
+
+      # Window bookkeeping also runs outside the guard: a retry that finds the stored
+      # message must still open the 24h window if the first attempt died before this.
+      # Anchored to Meta's inbound timestamp (the clock the 24h window actually runs
+      # on) so webhook/queue/retry latency can't hold the window open after Meta
+      # closed it. The guard is a single conditional UPDATE, not read-then-write:
+      # jobs run concurrently (GoodJob threads), and a stale in-memory check could
+      # let a retried old event overwrite a newer inbound's timestamp.
+      anchor = inbound_timestamp(im) || message.created_at
+      Contact.where(id: contact.id)
+             .where("last_inbound_at IS NULL OR last_inbound_at < ?", anchor)
+             .update_all(last_inbound_at: anchor, updated_at: Time.current)
       next unless message.previously_new_record? # already processed this exact inbound
 
-      contact.update!(last_inbound_at: Time.current)
       AutoReplyJob.perform_later(message.id) if workspace.auto_reply_enabled?
     end
+  end
+
+  # Meta stamps each inbound with the customer's send time (epoch seconds). Clamped
+  # to now — a clock-skewed future timestamp must not open a window into the future.
+  # Absent/zero (old stored payloads, simulated inbounds) → nil, caller falls back.
+  def inbound_timestamp(im)
+    ts = im["timestamp"].to_i
+    return nil if ts <= 0
+
+    [ Time.zone.at(ts), Time.current ].min
   end
 
   # A tapped quick-reply button (the template's "Stop" button) arrives as type

@@ -3,14 +3,16 @@ require "rails_helper"
 RSpec.describe WebhookProcessJob do
   let(:workspace) { create(:workspace, phone_number_id: "PN123") }
 
-  def inbound_payload(from:, body:, id: "wamid.#{SecureRandom.hex(6)}", profile_name: nil)
+  def inbound_payload(from:, body:, id: "wamid.#{SecureRandom.hex(6)}", profile_name: nil, timestamp: nil)
+    message = { "from" => from, "id" => id, "type" => "text", "text" => { "body" => body } }
+    message["timestamp"] = timestamp.to_i.to_s if timestamp
     {
       "entry" => [ {
         "changes" => [ {
           "value" => {
             "metadata" => { "phone_number_id" => workspace.phone_number_id },
             "contacts" => [ { "wa_id" => from, "profile" => { "name" => profile_name } }.compact ],
-            "messages" => [ { "from" => from, "id" => id, "type" => "text", "text" => { "body" => body } } ]
+            "messages" => [ message ]
           }
         } ]
       } ]
@@ -146,6 +148,57 @@ RSpec.describe WebhookProcessJob do
     expect(contact.reload.opt_in_status).to eq("opted_out")
     expect(contact.consent_events.order(:created_at).last)
       .to have_attributes(event: "opted_out", source: "inbound_keyword")
+  end
+
+  # Regression: same partial-failure shape as STOP above — the row was stored, the
+  # crash landed before last_inbound_at. Retry must still open the 24h window, or the
+  # inbox shows a reply the agent can never answer free-form.
+  it "still opens the 24h window on retry when the message row already exists" do
+    contact = create(:contact, workspace:, wa_id: "6141000994", last_inbound_at: nil)
+    create(:message, workspace:, contact:, direction: "inbound", body: "hello",
+                     status: "delivered", wa_message_id: "wamid.retry.window")
+
+    expect {
+      run(inbound_payload(from: "6141000994", body: "hello", id: "wamid.retry.window"))
+    }.not_to change(Message, :count)
+
+    expect(contact.reload.window_open?).to be(true)
+  end
+
+  it "does not walk last_inbound_at backwards when an older inbound is redelivered" do
+    contact = create(:contact, workspace:, wa_id: "6141000993", last_inbound_at: 1.hour.ago)
+    create(:message, workspace:, contact:, direction: "inbound", body: "old",
+                     status: "delivered", wa_message_id: "wamid.old.redeliver", created_at: 3.days.ago)
+
+    run(inbound_payload(from: "6141000993", body: "old", id: "wamid.old.redeliver"))
+
+    expect(contact.reload.last_inbound_at).to be_within(1.minute).of(1.hour.ago)
+  end
+
+  # Meta runs the 24h window from the customer's send time, not our processing time.
+  # A webhook delivered late (outage backlog, retry backoff) must not hold the local
+  # window open after Meta already closed it — the free-form send would fail upstream.
+  it "anchors the window to Meta's inbound timestamp, not processing time" do
+    contact = create(:contact, workspace:, wa_id: "6141000992", last_inbound_at: nil)
+    run(inbound_payload(from: "6141000992", body: "hi", timestamp: 20.hours.ago))
+
+    expect(contact.reload.last_inbound_at).to be_within(1.minute).of(20.hours.ago)
+  end
+
+  it "does not open a window for an inbound Meta timestamped beyond 24h ago" do
+    contact = create(:contact, workspace:, wa_id: "6141000991", last_inbound_at: nil)
+    run(inbound_payload(from: "6141000991", body: "hi", timestamp: 25.hours.ago))
+
+    expect(contact.reload.window_open?).to be(false)
+    expect(contact.messages.inbound.count).to eq(1) # still lands in the inbox
+  end
+
+  it "clamps a clock-skewed future timestamp to now" do
+    contact = create(:contact, workspace:, wa_id: "6141000990", last_inbound_at: nil)
+    run(inbound_payload(from: "6141000990", body: "hi", timestamp: 2.hours.from_now))
+
+    expect(contact.reload.last_inbound_at).to be <= Time.current
+    expect(contact.window_open?).to be(true)
   end
 
   describe "delivery receipts" do
