@@ -16,6 +16,22 @@ FactoryBot.define do
     sequence(:email) { |n| "user#{n}@example.com" }
     password { "password1234" }
     role { "owner" }
+
+    trait :disabled do
+      disabled_at { 1.hour.ago }
+    end
+  end
+
+  factory :admin_user do
+    name { "Platform Operator" }
+    sequence(:email) { |n| "admin#{n}@sandesh.dev" }
+    password { "password1234" }
+    role { "super_admin" }
+  end
+
+  factory :admin_audit_log do
+    admin_user
+    action { "workspace.update" }
   end
 
   factory :contact do
@@ -35,6 +51,11 @@ FactoryBot.define do
     status { "approved" }
     body { "Hi {{1}}! Our sale is on — {{2}} off. Reply STOP to opt out." }
     variables { [ "Customer name", "Discount" ] }
+
+    trait :blocked do
+      blocked_at { 1.hour.ago }
+      blocked_reason { "Misleading claims" }
+    end
   end
 
   factory :campaign do

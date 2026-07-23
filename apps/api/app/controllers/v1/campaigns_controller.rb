@@ -40,6 +40,9 @@ module V1
       if campaign.message_template.status != "approved"
         return render json: { error: "Message template must be approved by Meta before sending" }, status: :unprocessable_entity
       end
+      if campaign.message_template.blocked?
+        return render json: { error: "This template has been blocked by the platform." }, status: :unprocessable_entity
+      end
       if campaign.audience.none?
         return render json: { error: "No opted-in contacts match this audience." }, status: :unprocessable_entity
       end
@@ -77,6 +80,13 @@ module V1
       # Lock: two concurrent resumes would both read "paused", both enqueue the
       # remaining audience, and race CampaignSendJob's exists? guard into
       # double-messaging customers.
+      # The operator may have blocked the template while this campaign sat
+      # paused — fail loudly instead of flipping to "sending" and letting every
+      # job no-op into a silent freeze.
+      if campaign.message_template.blocked?
+        return conflict("This template has been blocked by the platform.")
+      end
+
       remaining = []
       campaign.with_lock do
         return conflict("Only a paused campaign can be resumed.") unless campaign.status == "paused"
