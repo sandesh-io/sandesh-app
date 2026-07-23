@@ -11,7 +11,10 @@ class WebhookProcessJob < ApplicationJob
     unrouted = []
     Array(event.payload["entry"]).each do |entry|
       Array(entry["changes"]).each do |change|
-        next if change["field"] == "message_template_status_update" # handled by template sync (next PR)
+        if change["field"] == "message_template_status_update"
+          process_template_status(change["value"] || {})
+          next
+        end
 
         value = change["value"] || {}
         # Multi-tenant routing: Meta stamps every event with the receiving number.
@@ -37,6 +40,18 @@ class WebhookProcessJob < ApplicationJob
   end
 
   private
+
+  # Meta's template review verdicts: {event, message_template_id, reason}.
+  # meta_template_id is Meta-globally unique, so the lookup is tenant-safe.
+  def process_template_status(value)
+    template = MessageTemplate.find_by(meta_template_id: value["message_template_id"].to_s) or return
+    status = Whatsapp::Templates::StatusMap.local_for(value["event"]) or return
+
+    template.update!(
+      status:,
+      rejected_reason: %w[rejected paused].include?(status) ? value["reason"].presence : nil
+    )
+  end
 
   def process_statuses(statuses)
     statuses.each do |st|

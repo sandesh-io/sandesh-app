@@ -54,21 +54,69 @@ RSpec.describe Whatsapp::Client do
       expect(described_class.for(workspace).send_template(contact:, template:, values: [ "", "20%" ]).ok?).to be(true)
     end
 
-    it "surfaces Meta's error message on failure" do
+    it "maps Meta error codes to actionable copy and a retry verdict" do
       stub_request(:post, "https://graph.facebook.com/v25.0/555001/messages")
-        .to_return(status: 400, body: { error: { message: "(#132001) Template name does not exist" } }.to_json)
+        .to_return(status: 400, body: { error: { code: 132_001, message: "(#132001) Template name does not exist" } }.to_json)
 
       result = described_class.for(workspace).send_template(contact:, template:, values: [])
       expect(result.ok?).to be(false)
-      expect(result.error).to include("132001")
+      expect(result.error_code).to eq(132_001)
+      expect(result.error).to match(/sync your templates/)
+      expect(result.retryable?).to be(false)
     end
 
-    it "fails cleanly instead of raising on a network timeout" do
+    it "marks a rate limit retryable" do
+      stub_request(:post, "https://graph.facebook.com/v25.0/555001/messages")
+        .to_return(status: 429, body: { error: { code: 130_429, message: "Rate limit hit" } }.to_json)
+
+      result = described_class.for(workspace).send_template(contact:, template:, values: [])
+      expect(result.retryable?).to be(true)
+    end
+
+    it "fails cleanly (and retryably) instead of raising on a network timeout" do
       stub_request(:post, "https://graph.facebook.com/v25.0/555001/messages").to_timeout
 
       result = described_class.for(workspace).send_template(contact:, template:, values: [])
       expect(result.ok?).to be(false)
       expect(result.error).to match(/Network error/)
+      expect(result.retryable?).to be(true)
+    end
+
+    it "sends header and dynamic URL-button parameters, not just the body's" do
+      template.update!(
+        header_type: "text", header_text: "Deal for {{1}}",
+        buttons: [
+          { "type" => "quick_reply", "text" => "Stop" },
+          { "type" => "url", "text" => "Track", "url" => "https://example.com/offer/{{2}}" }
+        ]
+      )
+
+      stub = stub_request(:post, "https://graph.facebook.com/v25.0/555001/messages")
+        .with { |req|
+          components = JSON.parse(req.body).dig("template", "components")
+          header = components.find { |c| c["type"] == "header" }
+          button = components.find { |c| c["type"] == "button" }
+          header&.dig("parameters", 0, "text") == "Asha" &&
+            button&.dig("sub_type") == "url" && button["index"] == "1" &&
+            button.dig("parameters", 0, "text") == "20%"
+        }
+        .to_return(status: 200, body: { messages: [ { id: "wamid.real.3" } ] }.to_json)
+
+      described_class.for(workspace).send_template(contact:, template:, values: [ "", "20%" ])
+      expect(stub).to have_been_requested
+    end
+  end
+
+  describe "#mark_read" do
+    let(:workspace) { create(:workspace, :live, phone_number_id: "555001", access_token: "ws-secret") }
+
+    it "POSTs a read status for the message" do
+      stub = stub_request(:post, "https://graph.facebook.com/v25.0/555001/messages")
+        .with(body: hash_including("status" => "read", "message_id" => "wamid.in.1"))
+        .to_return(status: 200, body: { success: true }.to_json)
+
+      expect(described_class.for(workspace).mark_read("wamid.in.1").ok?).to be(true)
+      expect(stub).to have_been_requested
     end
   end
 

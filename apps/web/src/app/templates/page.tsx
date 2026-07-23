@@ -46,6 +46,10 @@ export default function TemplatesPage() {
   const [draft, setDraft] = useState<Draft>(EMPTY);
   const [businessName, setBusinessName] = useState("Your business");
 
+  const [syncing, setSyncing] = useState(false);
+  const [syncResult, setSyncResult] = useState<{ created: number; updated: number; skipped: string[] } | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
+
   const load = useCallback(() => {
     setError(null);
     const params = new URLSearchParams();
@@ -77,6 +81,21 @@ export default function TemplatesPage() {
     setBuilding(true);
   }
 
+  async function syncFromMeta() {
+    setSyncing(true);
+    setSyncError(null);
+    setSyncResult(null);
+    try {
+      const r = await api<{ created: number; updated: number; skipped: string[] }>("/v1/message_templates/sync", { method: "POST" });
+      setSyncResult(r);
+      load();
+    } catch (e) {
+      setSyncError(e instanceof Error ? e.message : "Sync failed.");
+    } finally {
+      setSyncing(false);
+    }
+  }
+
   async function action(id: number, verb: "duplicate" | "resubmit", body?: Template) {
     try {
       if (verb === "resubmit" && body) {
@@ -102,8 +121,31 @@ export default function TemplatesPage() {
       <PageHeader
         title="Templates"
         subtitle="Build, preview, and submit the approved messages Meta requires for marketing."
-        action={<Button variant="primary" onClick={startBlank}>New template</Button>}
+        action={
+          <div className="flex items-center gap-2">
+            <Button onClick={syncFromMeta} loading={syncing}>Sync from Meta</Button>
+            <Button variant="primary" onClick={startBlank}>New template</Button>
+          </div>
+        }
       />
+
+      {syncResult && (
+        <div className="mb-5 rounded-2xl bg-success-soft px-4 py-3 text-sm text-success" role="status">
+          Sync complete — {syncResult.created} imported, {syncResult.updated} updated.
+          {syncResult.skipped.length > 0 && (
+            <ul className="mt-1.5 space-y-0.5 text-xs text-ink-muted">
+              {syncResult.skipped.map((s, i) => (
+                <li key={i}>Skipped {s}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+      {syncError && (
+        <p role="alert" className="mb-5 rounded-2xl bg-danger-soft px-4 py-3 text-sm text-danger">
+          {syncError}
+        </p>
+      )}
 
       {/* Starter gallery — one-click to a working template */}
       {library.length > 0 && (
@@ -154,6 +196,7 @@ export default function TemplatesPage() {
                 <div className="min-w-0">
                   <h3 className="truncate font-mono text-sm font-semibold text-ink">{t.name}</h3>
                   <p className="readout mt-1 text-ink-muted">{t.language} · {t.category.toLowerCase()}</p>
+                  {t.meta_template_id && <p className="tabular mt-0.5 truncate font-mono text-[11px] text-ink-muted">Meta ID {t.meta_template_id}</p>}
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
                   {t.status === "approved" && t.quality_rating !== "UNKNOWN" && (
@@ -171,6 +214,12 @@ export default function TemplatesPage() {
                 </div>
               )}
               {t.status === "rejected" && t.rejected_reason && <p className="text-xs text-danger">Rejected: {t.rejected_reason}</p>}
+              {t.status === "paused" && t.rejected_reason && (
+                <p className="text-xs text-danger">
+                  Paused by WhatsApp Business Platform: {t.rejected_reason}{" "}
+                  <span className="font-normal text-ink-muted">Use Sync from Meta to pick up the latest status.</span>
+                </p>
+              )}
               <div className="mt-auto flex gap-1 border-t border-line pt-3">
                 {t.status === "rejected" && <Button onClick={() => action(t.id, "resubmit", t)}>Resubmit</Button>}
                 <Button variant="ghost" onClick={() => action(t.id, "duplicate")}>Duplicate</Button>

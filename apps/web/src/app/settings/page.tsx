@@ -19,7 +19,7 @@ import {
   TextInput,
   useToast,
 } from "@/components/ui";
-import { Account, AutoReplyRule, PendingInvite, Settings, TeamMember, WorkspaceInfo } from "@/lib/types";
+import { Account, AutoReplyRule, ConnectionResult, PendingInvite, Settings, TeamMember, WorkspaceInfo } from "@/lib/types";
 
 /* ─── section registry ──────────────────────────────────────────────────── */
 
@@ -33,15 +33,6 @@ const SECTIONS: { id: SectionId; label: string; blurb: string; danger?: boolean 
   { id: "team", label: "Team", blurb: "People who can sign into this workspace." },
   { id: "danger", label: "Danger zone", blurb: "Irreversible actions for this workspace.", danger: true },
 ];
-
-interface ConnectionResult {
-  ok: boolean;
-  phone?: string;
-  name?: string;
-  quality_rating?: string;
-  detail?: string;
-  token_expired?: boolean;
-}
 
 interface MeResponse {
   user: Account;
@@ -113,7 +104,7 @@ export default function SettingsPage() {
         <div className="min-w-0">
           {active === "account" && <AccountSection account={account} onUpdated={setAccount} />}
           {active === "workspace" && <WorkspaceSection role={account.role} />}
-          {active === "whatsapp" && <WhatsappSection settings={settings} onQuality={(q) => setSettings({ ...settings, quality_rating: q })} />}
+          {active === "whatsapp" && <WhatsappSection settings={settings} onSaved={setSettings} />}
           {active === "automation" && <AutomationSection settings={settings} onSaved={setSettings} />}
           {active === "team" && <TeamSection role={account.role} />}
           {active === "danger" && <DangerSection role={account.role} />}
@@ -348,9 +339,80 @@ function WorkspaceSection({ role }: { role: Account["role"] }) {
 
 /* ─── WhatsApp connection ───────────────────────────────────────────────── */
 
-function WhatsappSection({ settings, onQuality }: { settings: Settings; onQuality: (q: Settings["quality_rating"]) => void }) {
+const SOURCE_LABEL: Record<Settings["connection_source"], string> = {
+  workspace: "This workspace",
+  environment: "Server environment",
+  none: "Not connected",
+};
+
+function WhatsappSection({ settings, onSaved }: { settings: Settings; onSaved: (s: Settings) => void }) {
+  const toast = useToast();
+
+  const [phoneNumberId, setPhoneNumberId] = useState(settings.phone_number_id);
+  const [wabaId, setWabaId] = useState(settings.waba_id);
+  const [token, setToken] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  const [togglingDemo, setTogglingDemo] = useState(false);
   const [testing, setTesting] = useState(false);
   const [result, setResult] = useState<ConnectionResult | null>(null);
+
+  const fromEnv = settings.connection_source === "environment";
+  const dirty = phoneNumberId.trim() !== settings.phone_number_id || wabaId.trim() !== settings.waba_id || token.length > 0;
+
+  function syncLocal(s: Settings) {
+    onSaved(s);
+    setPhoneNumberId(s.phone_number_id);
+    setWabaId(s.waba_id);
+    setToken("");
+  }
+
+  async function saveConnection() {
+    setSaveError(null);
+    setSaving(true);
+    try {
+      const body: Record<string, string> = {};
+      if (phoneNumberId.trim() !== settings.phone_number_id) body.phone_number_id = phoneNumberId.trim();
+      if (wabaId.trim() !== settings.waba_id) body.waba_id = wabaId.trim();
+      if (token) body.access_token = token;
+      const updated = await api<Settings>("/v1/settings", { method: "PATCH", body: JSON.stringify(body) });
+      syncLocal(updated);
+      toast.show("success", "Connection settings saved.");
+    } catch (e) {
+      setSaveError(e instanceof Error ? e.message : "Couldn't save the connection.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function removeToken() {
+    setSaveError(null);
+    setSaving(true);
+    try {
+      const updated = await api<Settings>("/v1/settings", { method: "PATCH", body: JSON.stringify({ access_token: "" }) });
+      syncLocal(updated);
+      toast.show("success", "Stored token removed.");
+    } catch (e) {
+      setSaveError(e instanceof Error ? e.message : "Couldn't remove the token.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function toggleDemo(next: boolean) {
+    if (togglingDemo) return;
+    setTogglingDemo(true);
+    try {
+      const updated = await api<Settings>("/v1/settings", { method: "PATCH", body: JSON.stringify({ force_mock: next }) });
+      onSaved(updated);
+      toast.show("success", next ? "Demo mode on — sends are simulated." : "Demo mode off.");
+    } catch (e) {
+      toast.show("error", e instanceof Error ? e.message : "Couldn't change demo mode.");
+    } finally {
+      setTogglingDemo(false);
+    }
+  }
 
   async function testConnection() {
     setTesting(true);
@@ -358,8 +420,11 @@ function WhatsappSection({ settings, onQuality }: { settings: Settings; onQualit
     try {
       const r = await api<ConnectionResult>("/v1/connection/verify", { method: "POST" });
       setResult(r);
-      if (r.ok && r.quality_rating && ["GREEN", "YELLOW", "RED"].includes(r.quality_rating)) {
-        onQuality(r.quality_rating as Settings["quality_rating"]);
+      if (r.ok) {
+        // A successful verify persists business_phone_number, token_verified_at and
+        // quality_rating server-side — refetch so the panel reflects it.
+        const fresh = await api<Settings>("/v1/settings");
+        syncLocal(fresh);
       }
     } catch (e) {
       setResult({ ok: false, detail: e instanceof Error ? e.message : "Test failed." });
@@ -368,26 +433,91 @@ function WhatsappSection({ settings, onQuality }: { settings: Settings; onQualit
     }
   }
 
-  const qualityVariant = settings.quality_rating === "GREEN" ? "success" : settings.quality_rating === "YELLOW" ? "warning" : "danger";
+  const qualityVariant =
+    settings.quality_rating === "GREEN"
+      ? "success"
+      : settings.quality_rating === "YELLOW"
+        ? "warning"
+        : settings.quality_rating === "RED"
+          ? "danger"
+          : "default";
 
   return (
     <div className="space-y-6">
       <Card>
         <div className="mb-5 flex items-start justify-between gap-4">
-          <SectionHeading title="Connection" description="Live status of your link to the WhatsApp Business Platform (Meta Cloud API)." />
-          {settings.mode === "live" ? <Badge variant="success">● Live</Badge> : <Badge variant="warning">● Mock mode</Badge>}
+          <SectionHeading title="Connection" description="Your link to the WhatsApp Business Platform. Credentials are stored per workspace; the access token is write-only and never shown again." />
+          {settings.mode === "live" ? <Badge variant="accent">● Live</Badge> : <Badge variant="default">● Demo mode</Badge>}
         </div>
 
-        <dl>
-          <KeyValue label="Phone number ID">
-            <span className="tabular font-mono text-xs">{settings.phone_number_id || "—"}</span>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Phone number ID" hint={fromEnv ? "Currently resolved from the server environment — saving a value here overrides it for this workspace." : undefined}>
+            <TextInput
+              value={phoneNumberId}
+              onChange={(e) => setPhoneNumberId(e.target.value)}
+              className="font-mono"
+              autoComplete="off"
+              spellCheck={false}
+            />
+          </Field>
+          <Field label="WABA ID" hint={fromEnv ? "Currently resolved from the server environment — saving a value here overrides it for this workspace." : undefined}>
+            <TextInput value={wabaId} onChange={(e) => setWabaId(e.target.value)} className="font-mono" autoComplete="off" spellCheck={false} />
+          </Field>
+        </div>
+
+        <div className="mt-4">
+          <Field label="Access token" hint="Never displayed once saved. Paste a new one to replace it.">
+            <TextInput
+              type="password"
+              value={token}
+              onChange={(e) => setToken(e.target.value)}
+              placeholder="Paste a new access token"
+              autoComplete="new-password"
+              spellCheck={false}
+            />
+          </Field>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            {settings.has_token ? <Badge variant="success">Token stored</Badge> : <Badge variant="default">No token set</Badge>}
+            {fromEnv && <span className="text-xs text-ink-muted">Configured from server environment.</span>}
+            {settings.has_token && settings.connection_source === "workspace" && (
+              <button
+                onClick={removeToken}
+                disabled={saving}
+                className="readout min-h-[36px] rounded-full px-3 text-ink-muted transition-colors duration-150 hover:bg-hovered hover:text-danger disabled:opacity-50"
+              >
+                Remove token
+              </button>
+            )}
+          </div>
+        </div>
+
+        {saveError && (
+          <p role="alert" className="mt-4 rounded-2xl bg-danger-soft px-3 py-2 text-sm font-medium text-danger">
+            {saveError}
+          </p>
+        )}
+
+        <div className="mt-4 flex items-center gap-3">
+          <Button variant="primary" onClick={saveConnection} loading={saving} disabled={!dirty}>
+            Save connection
+          </Button>
+          {!dirty && <span className="text-xs text-ink-muted">No changes to save.</span>}
+        </div>
+
+        <dl className="mt-6 border-t border-line pt-2">
+          <KeyValue label="Business number">
+            {settings.business_phone_number ? (
+              <>
+                <span className="tabular">{settings.business_phone_number}</span>
+                {settings.token_verified_at && (
+                  <span className="block text-xs font-normal text-ink-muted">Verified {formatDate(settings.token_verified_at)}</span>
+                )}
+              </>
+            ) : (
+              "—"
+            )}
           </KeyValue>
-          <KeyValue label="WABA ID">
-            <span className="tabular font-mono text-xs">{settings.waba_id || "—"}</span>
-          </KeyValue>
-          <KeyValue label="Access token">
-            {settings.has_token ? <Badge variant="success">Configured</Badge> : <Badge variant="default">Not set</Badge>}
-          </KeyValue>
+          <KeyValue label="Credentials source">{SOURCE_LABEL[settings.connection_source]}</KeyValue>
           <KeyValue label="Quality rating">
             <Badge variant={qualityVariant}>● {settings.quality_rating}</Badge>
           </KeyValue>
@@ -400,20 +530,20 @@ function WhatsappSection({ settings, onQuality }: { settings: Settings; onQualit
           </Button>
           {result && (
             <div
-              className={`mt-3 rounded-2xl px-4 py-3 text-sm ${result.ok ? "bg-success-soft text-success" : "bg-warning-soft text-warning"}`}
-              role="status"
+              className={`mt-3 rounded-2xl px-4 py-3 text-sm ${result.ok ? "bg-success-soft text-success" : "bg-danger-soft text-danger"}`}
+              role={result.ok ? "status" : "alert"}
             >
               {result.ok ? (
                 <>
-                  Connected — {result.name} ({result.phone}), quality {result.quality_rating}
+                  {result.name && result.phone ? `Connected — ${result.name} (${result.phone})` : "Connected"}
+                  {result.quality_rating ? `, quality ${result.quality_rating}` : ""}
                 </>
               ) : (
                 <>
-                  {result.detail}
+                  {result.detail ?? "Connection test failed."}
                   {result.token_expired && (
                     <span className="mt-1 block text-xs">
-                      Token expired — grab a fresh one from Meta&apos;s API Setup page, update{" "}
-                      <code className="rounded-md bg-card/60 px-1 py-0.5 font-mono text-xs">apps/api/.env</code>, restart the API.
+                      Token expired — generate a fresh access token in your Meta app, paste it into the access-token field above and save.
                     </span>
                   )}
                 </>
@@ -424,40 +554,60 @@ function WhatsappSection({ settings, onQuality }: { settings: Settings; onQualit
       </Card>
 
       <Card>
-        <SectionHeading title="Go live in four steps" description="Mock mode simulates every send, receipt and reply through the same code paths — flip to live when these are done." />
-        <ol className="list-none space-y-4">
-          {GO_LIVE_STEPS.map((step, i) => (
-            <li key={i} className="flex gap-3.5">
-              <span
-                aria-hidden
-                className="readout mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-full bg-accent-soft text-accent-strong"
-              >
-                {i + 1}
-              </span>
-              <p className="text-sm leading-relaxed text-ink-secondary">{step}</p>
-            </li>
-          ))}
-        </ol>
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="min-w-0 flex-1">
+            <SectionHeading
+              title="Demo mode"
+              description="Simulates every send, delivery receipt and reply locally through the same code paths as live sending — nothing reaches real phones. Switch it off once your real credentials are in place."
+            />
+          </div>
+          <Switch checked={settings.force_mock} onChange={toggleDemo} label="Demo mode" />
+        </div>
+        {settings.force_mock && settings.connection_source !== "none" && (
+          <p className="-mt-2 text-xs text-ink-muted">Credentials detected — turning demo mode off will send through the WhatsApp Business Platform.</p>
+        )}
       </Card>
+
+      {settings.mode === "mock" && (
+        <Card>
+          <SectionHeading
+            title="Go live in five steps"
+            description="Demo mode simulates every send, receipt and reply through the same code paths — you go live automatically once credentials are saved, verified and demo mode is off."
+          />
+          <ol className="list-none space-y-4">
+            {GO_LIVE_STEPS.map((step, i) => (
+              <li key={i} className="flex gap-3.5">
+                <span
+                  aria-hidden
+                  className="readout mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-full bg-accent-soft text-accent-strong"
+                >
+                  {i + 1}
+                </span>
+                <p className="text-sm leading-relaxed text-ink-secondary">{step}</p>
+              </li>
+            ))}
+          </ol>
+        </Card>
+      )}
     </div>
   );
 }
 
 const GO_LIVE_STEPS: React.ReactNode[] = [
   <>
-    Create a Meta app at <span className="font-medium text-ink">developers.facebook.com</span> and add the WhatsApp product — you get a{" "}
-    <span className="font-medium text-ink">free test number</span> that can message 5 verified numbers immediately.
+    Create a Meta app at <span className="font-medium text-ink">developers.facebook.com</span> and add WhatsApp Business Platform access — you
+    get a <span className="font-medium text-ink">free test number</span> that can message 5 verified numbers immediately.
   </>,
   <>
-    Copy the access token, phone number ID and WABA ID into{" "}
-    <code className="rounded-md bg-subtle px-1.5 py-0.5 font-mono text-xs">apps/api/.env</code> (see{" "}
-    <code className="rounded-md bg-subtle px-1.5 py-0.5 font-mono text-xs">.env.example</code>), then restart the API.
+    Paste your <span className="font-medium text-ink">Phone number ID</span>, <span className="font-medium text-ink">WABA ID</span> and{" "}
+    <span className="font-medium text-ink">access token</span> above (or configure them via server environment variables) and save.
   </>,
   <>
-    Point the app&apos;s webhook to <code className="rounded-md bg-subtle px-1.5 py-0.5 font-mono text-xs">/webhooks/whatsapp</code> via an
-    ngrok tunnel, using your verify token — delivery receipts and replies start flowing.
+    Hit <span className="font-medium text-ink">Test connection</span> — a successful check verifies the token and records your business
+    number.
   </>,
-  <>For production: verify the business in Business Manager, register a real number, and submit real templates for review.</>,
+  <>Sync your approved templates from Meta on the Templates page, or submit new ones for review.</>,
+  <>Send a small test campaign to opted-in contacts and watch the delivery receipts flow in.</>,
 ];
 
 /* ─── Automation (auto-reply) ───────────────────────────────────────────── */

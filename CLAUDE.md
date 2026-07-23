@@ -39,7 +39,7 @@ cd apps/api && bundle exec rspec
 3. **24-hour window:** free-form messages only while `contact.window_open?` (last inbound < 24h). API returns 422 otherwise — don't bypass.
 4. **Webhooks are idempotent:** raw payload → `WebhookEvent.ingest!` (SHA-256 dedupe) → 200 fast → `WebhookProcessJob`. Never process inline; Meta retries non-200s aggressively.
 5. **Receipts arrive out of order:** only `Message#advance_status!` may change message status (forward-only). Campaign counters move via `Campaign.update_counters` (atomic), never `counts[:x] += 1`.
-6. **Mock vs live:** `Whatsapp::Client.for(workspace)` picks transport; callers never branch on mode. Mock mode must stay a faithful simulation of the same code paths.
+6. **Mock vs live:** `Whatsapp::Client.for(workspace)` picks transport; callers never branch on mode. Mock mode must stay a faithful simulation of the same code paths. `Workspace#live?` is **derived** — credentials resolve (`Whatsapp::Credentials`: workspace column → ENV) and `force_mock` is off; the `mode` column is synced back-compat only, never branch on it. Go-live runbook: `docs/GO_LIVE.md`.
 
 ## Database discipline
 
