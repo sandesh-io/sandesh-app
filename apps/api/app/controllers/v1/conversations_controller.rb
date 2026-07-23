@@ -89,6 +89,9 @@ module V1
     def read
       convo = find_convo
       convo.update!(agent_read_at: Time.current)
+      # Blue ticks: marking the latest inbound read covers everything before it.
+      last_inbound = convo.messages.inbound.where.not(wa_message_id: nil).order(:created_at).last
+      MarkReadJob.perform_later(last_inbound.id) if last_inbound
       render json: detail(convo)
     end
 

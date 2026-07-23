@@ -29,6 +29,16 @@ class Workspace < ApplicationRecord
 
   def credentials = Whatsapp::Credentials.for(self)
 
+  # A botched live setup: some credentials present but not enough to send.
+  # Distinct from a clean mock workspace (nothing configured, clearly demoing) —
+  # this state means someone tried to connect and a campaign would silently
+  # mock-blast while they believe it's real.
+  def connection_incomplete?
+    return false if force_mock? || live?
+
+    credentials.access_token.present? || credentials.phone_number_id.present?
+  end
+
   private
 
   # The mode column stays for back-compat (CHECK constraint, existing queries)
