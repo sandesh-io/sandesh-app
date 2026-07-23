@@ -203,13 +203,13 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
           <Link href="/admin" className={`flex min-w-0 items-center gap-2.5 rounded-xl ${collapsed ? "" : "flex-1"}`}>
             <OperatorMark />
             {!collapsed && (
-              <span className="flex min-w-0 items-center gap-2">
+              <span className="flex min-w-0 items-start gap-1">
                 <span className="truncate font-[family-name:var(--font-display)] text-lg font-bold tracking-tight text-white">
                   Sandesh
                 </span>
-                <span className="readout shrink-0 rounded-full border border-white/35 px-2 py-1 text-white/80">
-                  Operator
-                </span>
+                <sup className="mt-1 text-[9px] font-bold uppercase tracking-[0.12em] text-accent-bright">
+                  Admin
+                </sup>
               </span>
             )}
           </Link>
@@ -315,8 +315,10 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
           <div className="flex items-center justify-between px-4 py-3">
             <Link href="/admin" className="flex items-center gap-2.5">
               <OperatorMark />
-              <span className="font-[family-name:var(--font-display)] text-lg font-bold tracking-tight">Sandesh</span>
-              <span className="readout rounded-full border border-white/35 px-2 py-1 text-white/80">Operator</span>
+              <span className="flex items-start gap-1">
+                <span className="font-[family-name:var(--font-display)] text-lg font-bold tracking-tight">Sandesh</span>
+                <sup className="mt-1 text-[9px] font-bold uppercase tracking-[0.12em] text-accent-bright">Admin</sup>
+              </span>
             </Link>
             <button onClick={signOut} className="readout min-h-[40px] px-2 text-white/70">
               Sign out

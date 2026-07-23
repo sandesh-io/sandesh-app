@@ -1,15 +1,51 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { AdminAuditLogsIndex, AdminUser, adminApi } from "@/lib/admin-api";
-import { Badge, Button, Card, EmptyState, ErrorRetry, PageHeader, PageSkeleton } from "@/components/ui";
-import { fmtDate } from "../workspaces/page";
+import { AdminAuditLogRow, AdminAuditLogsIndex, AdminUser, adminApi } from "@/lib/admin-api";
+import { Badge, Button, Card, EmptyState, ErrorRetry, Modal, PageHeader, PageSkeleton } from "@/components/ui";
+
+const fmtDateTime = (s: string) =>
+  new Date(s).toLocaleString(undefined, {
+    day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit",
+  });
+
+type Change = [unknown, unknown];
+
+function changes(l: AdminAuditLogRow): Record<string, Change> {
+  const c = l.metadata?.changes;
+  return c && typeof c === "object" ? (c as Record<string, Change>) : {};
+}
+
+// Turn "workspace.update" + metadata into what the operator actually did.
+function describeLog(l: AdminAuditLogRow): string {
+  const meta = l.metadata ?? {};
+  const c = changes(l);
+  switch (l.action) {
+    case "workspace.update": {
+      const parts: string[] = [];
+      if (c.force_mock) parts.push(c.force_mock[1] ? "Forced mock mode" : "Lifted the mock override");
+      if (c.name) parts.push(`Renamed “${c.name[0]}” to “${c.name[1]}”`);
+      return parts.length ? parts.join(" · ") : "Updated workspace";
+    }
+    case "workspace.suspend": return "Suspended workspace";
+    case "workspace.unsuspend": return "Unsuspended workspace";
+    case "workspace.destroy": return `Deleted workspace “${meta.name ?? l.target_id}”`;
+    case "template.block": return `Blocked template “${meta.name ?? l.target_id}”`;
+    case "template.unblock": return `Unblocked template “${meta.name ?? l.target_id}”`;
+    case "user.update":
+      return c.role ? `Changed role from ${c.role[0]} to ${c.role[1]}` : "Updated user";
+    case "user.disable": return `Disabled ${meta.email ?? `user #${l.target_id}`}`;
+    case "user.enable": return `Enabled ${meta.email ?? `user #${l.target_id}`}`;
+    default: return l.action;
+  }
+}
 
 export default function AdminSettingsPage() {
   const [me, setMe] = useState<AdminUser | null>(null);
   const [logs, setLogs] = useState<AdminAuditLogsIndex | null>(null);
   const [page, setPage] = useState(1);
   const [error, setError] = useState<string | null>(null);
+  const [selected, setSelected] = useState<AdminAuditLogRow | null>(null);
 
   const load = useCallback(() => {
     setError(null);
@@ -62,7 +98,9 @@ export default function AdminSettingsPage() {
         <div className="mb-4 flex items-center justify-between">
           <div>
             <h2 className="text-lg text-ink">Audit trail</h2>
-            <p className="text-sm text-ink-secondary">Append-only record of every mutating operator action.</p>
+            <p className="text-sm text-ink-secondary">
+              Append-only record of every mutating operator action. Click a row for the full detail.
+            </p>
           </div>
         </div>
 
@@ -82,13 +120,21 @@ export default function AdminSettingsPage() {
                 </thead>
                 <tbody className="divide-y divide-line">
                   {logs.audit_logs.map((l) => (
-                    <tr key={l.id}>
-                      <td className="py-2.5 pr-4 font-mono text-xs text-ink">{l.action}</td>
+                    <tr
+                      key={l.id}
+                      onClick={() => setSelected(l)}
+                      title={describeLog(l)}
+                      className="cursor-pointer transition-colors hover:bg-subtle"
+                    >
+                      <td className="py-2.5 pr-4">
+                        <p className="text-sm text-ink">{describeLog(l)}</p>
+                        <p className="mt-0.5 font-mono text-[11px] text-ink-muted">{l.action}</p>
+                      </td>
                       <td className="py-2.5 pr-4 text-ink-secondary">{l.admin.name}</td>
                       <td className="py-2.5 pr-4 text-ink-secondary">
                         {l.target_type ? `${l.target_type} #${l.target_id}` : "—"}
                       </td>
-                      <td className="tabular whitespace-nowrap py-2.5 text-ink-muted">{fmtDate(l.created_at)}</td>
+                      <td className="tabular whitespace-nowrap py-2.5 text-ink-muted">{fmtDateTime(l.created_at)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -111,6 +157,53 @@ export default function AdminSettingsPage() {
           </>
         )}
       </Card>
+
+      {/* Full audit record — closes on backdrop click, close button or Escape. */}
+      <Modal
+        open={selected !== null}
+        onClose={() => setSelected(null)}
+        title={selected ? describeLog(selected) : ""}
+        description={selected ? `Audit entry #${selected.id}` : undefined}
+      >
+        {selected && (
+          <dl className="grid gap-x-8 gap-y-3 text-sm sm:grid-cols-2">
+            <div>
+              <dt className="readout text-ink-muted">Action</dt>
+              <dd className="mt-0.5 font-mono text-xs text-ink">{selected.action}</dd>
+            </div>
+            <div>
+              <dt className="readout text-ink-muted">Target</dt>
+              <dd className="mt-0.5 text-ink">
+                {selected.target_type ? `${selected.target_type} #${selected.target_id}` : "—"}
+              </dd>
+            </div>
+            <div>
+              <dt className="readout text-ink-muted">Operator</dt>
+              <dd className="mt-0.5 text-ink">
+                {selected.admin.name}
+                <span className="block text-xs text-ink-muted">{selected.admin.email}</span>
+              </dd>
+            </div>
+            <div>
+              <dt className="readout text-ink-muted">When · IP</dt>
+              <dd className="tabular mt-0.5 text-ink">
+                {fmtDateTime(selected.created_at)}
+                {selected.ip && <span className="block text-xs text-ink-muted">{selected.ip}</span>}
+              </dd>
+            </div>
+            {Object.keys(selected.metadata ?? {}).length > 0 && (
+              <div className="sm:col-span-2">
+                <dt className="readout text-ink-muted">Details</dt>
+                <dd className="mt-1.5">
+                  <pre className="overflow-x-auto rounded-xl border border-line bg-subtle p-3 font-mono text-[11px] leading-relaxed text-ink">
+                    {JSON.stringify(selected.metadata, null, 2)}
+                  </pre>
+                </dd>
+              </div>
+            )}
+          </dl>
+        )}
+      </Modal>
     </div>
   );
 }
