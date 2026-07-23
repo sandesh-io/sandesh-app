@@ -37,7 +37,7 @@ module V1
         daily_activity: daily_activity(ws),
 
         quality_rating: ws.quality_rating,
-        mode: ws.mode,
+        mode: ws.live? ? "live" : "mock", # derived — the stored column can lag until the next save
         recent_campaigns: ws.campaigns.order(created_at: :desc).limit(5).map do |c|
           c.as_json(only: %i[id name status created_at]).merge(counts: c.counts)
         end
