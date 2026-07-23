@@ -182,14 +182,38 @@ function InboxContent() {
         <p className="mt-1 text-sm text-ink-secondary">Your team&apos;s shared WhatsApp conversations — assign, resolve, and reply with AI help.</p>
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,320px)_minmax(0,1fr)_minmax(0,300px)]">
-        {/* ── LEFT: list + filters ── */}
-        <Card className="flex max-h-[76vh] flex-col p-3">
-          <TextInput value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search name or number…" aria-label="Search conversations" className="mb-2" />
-          <div className="mb-2 overflow-x-auto pb-1">
-            <SegmentedTabs options={filterTabs} value={filter} onChange={setFilter} ariaLabel="Filter conversations" />
+      {/* lg (1024–1279): 2 cols — list + chat, context full-width below. xl+: 3 cols with a
+          real 420px floor on the chat so it never squeezes; rails use minmax(0,…) so the
+          grid can never overflow the container horizontally. */}
+      <div className="grid gap-4 lg:grid-cols-[minmax(0,295px)_minmax(0,1fr)] xl:grid-cols-[minmax(0,320px)_minmax(420px,1fr)_minmax(0,295px)]">
+        {/* ── LEFT: list + filters — uniform gap-2 rhythm: search → 2×2 filter chips →
+               hairline → scrollable list (flex-1). No fixed heights, no horizontal scroll. */}
+        <Card className="flex max-h-[76vh] flex-col gap-2 p-3">
+          <TextInput value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search name or number…" aria-label="Search conversations" />
+          {/* SegmentedTabs-style contained group, sidebar-safe: full-width flex that wraps
+              pills onto a second line inside the container (never overflows the Card), and a
+              wrap-friendly radius — the shared component's rounded-full container breaks
+              visually once it wraps to two rows. Pill + active styling mirror SegmentedTabs. */}
+          <div role="group" aria-label="Filter conversations" className="flex flex-wrap items-center justify-center gap-1 rounded-[2.25rem] border border-line bg-subtle p-1">
+            {filterTabs.map((o) => {
+              const active = o.value === filter;
+              return (
+                <button
+                  key={o.value}
+                  aria-pressed={active}
+                  onClick={() => setFilter(o.value)}
+                  className={`springy inline-flex min-h-10 items-center gap-1.5 rounded-full px-3 text-sm font-semibold ${
+                    active ? "bg-card text-accent-strong shadow-candy" : "text-ink-secondary hover:text-ink"
+                  }`}
+                >
+                  {o.label}
+                  <span className={`tabular readout rounded-full px-1.5 py-0.5 ${active ? "bg-accent-soft text-accent-strong" : "bg-hovered text-ink-muted"}`}>{o.count}</span>
+                </button>
+              );
+            })}
           </div>
-          <ul aria-label="Conversations" className="-mx-1 flex-1 space-y-1 overflow-y-auto px-1">
+          <div className="border-t border-line" aria-hidden />
+          <ul aria-label="Conversations" className="-mx-1 min-h-0 flex-1 space-y-1 overflow-y-auto px-1">
             {conversations.length === 0 && <li className="py-10 text-center text-sm text-ink-muted">No conversations here.</li>}
             {conversations.map((c) => {
               const active = selected === c.id;
@@ -200,20 +224,20 @@ function InboxContent() {
                     aria-current={active ? "true" : undefined}
                     className={`springy w-full rounded-2xl px-3 py-2.5 text-left ${active ? "bg-accent-soft" : "hover:bg-subtle"}`}
                   >
-                    <div className="flex items-center gap-2">
-                      <span aria-hidden className="flex size-8 shrink-0 items-center justify-center rounded-full bg-accent/15 text-sm font-semibold text-accent-strong">{c.name.charAt(0).toUpperCase()}</span>
+                    <div className="flex items-center gap-2.5">
+                      <span aria-hidden className="flex size-8 shrink-0 items-center justify-center rounded-full bg-accent/15 text-sm font-semibold leading-none text-accent-strong">{c.name.charAt(0).toUpperCase()}</span>
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-2">
                           <p className={`truncate text-sm ${c.unread_count > 0 ? "font-bold text-ink" : "font-medium text-ink"}`}>{c.name}</p>
-                          {c.last_message_at && <span className="shrink-0 font-mono text-[10px] text-ink-muted">{new Date(c.last_message_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>}
+                          {c.last_message_at && <span className="tabular shrink-0 font-mono text-[10px] leading-none text-ink-muted">{new Date(c.last_message_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>}
                         </div>
-                        <div className="flex items-center gap-1.5">
+                        <div className="mt-0.5 flex items-center gap-1.5">
                           <p className="min-w-0 flex-1 truncate text-xs text-ink-muted">{c.last_direction === "outbound" ? "You: " : ""}{c.last_message}</p>
-                          {c.unread_count > 0 && <span className="tabular shrink-0 rounded-full bg-accent px-1.5 text-[10px] font-bold text-white">{c.unread_count}</span>}
+                          {c.unread_count > 0 && <span className="tabular inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-accent px-1 text-[10px] font-bold leading-none text-white">{c.unread_count}</span>}
                         </div>
-                        <div className="mt-1 flex items-center gap-1.5">
+                        <div className="mt-1.5 flex items-center gap-2">
                           <Badge variant={statusChip[c.status].variant}>{statusChip[c.status].label}</Badge>
-                          {c.assigned_user ? <span className="readout text-ink-muted">{c.assigned_user.name.split(" ")[0]}</span> : <span className="readout text-ink-muted">unassigned</span>}
+                          <span className="readout min-w-0 truncate leading-none text-ink-muted">{c.assigned_user ? c.assigned_user.name.split(" ")[0] : "unassigned"}</span>
                         </div>
                       </div>
                     </div>
@@ -237,7 +261,7 @@ function InboxContent() {
 
         {/* ── RIGHT: context ── */}
         {thread && (
-          <Card className="max-h-[76vh] overflow-y-auto">
+          <Card className="max-h-[76vh] overflow-y-auto lg:col-span-2 xl:col-span-1">
             <div className="mb-3">
               <SegmentedTabs options={[{ value: "details", label: "Details" }, { value: "notes", label: `Notes` }]} value={tab} onChange={setTab} ariaLabel="Context" />
             </div>
@@ -328,20 +352,36 @@ function ChatPane({ thread, templates, canned, me, onAction, onSent, toast }: {
 
   return (
     <Card className="flex max-h-[76vh] flex-col p-0">
-      {/* header */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3">
-        <div className="min-w-0">
+      {/* 1 · header — identity stacked left, only the ⋯ overflow menu top-right */}
+      <div className="flex items-start justify-between gap-3 px-4 pb-2 pt-3">
+        <div className="min-w-0 flex-1">
           <p className="truncate font-semibold text-ink">{contact.name}</p>
-          <p className="tabular font-mono text-[11px] text-ink-muted">+{contact.wa_id}</p>
+          <p className="tabular mt-0.5 font-mono text-[11px] leading-none text-ink-muted">+{contact.wa_id}</p>
         </div>
-        <div className="flex items-center gap-1.5">
-          <span className={`readout rounded-full px-2.5 py-1 ${wl.open ? "bg-success-soft text-success" : "bg-warning-soft text-warning"}`}>{wl.text}</span>
-          <Button variant="ghost" onClick={() => onAction("assign", { user_id: assignedToMe ? null : "me" })}>{assignedToMe ? "Unassign" : "Assign to me"}</Button>
-          <StatusMenu status={conversation.status} onSelect={(s, body) => onAction("status", { status: s, ...body })} />
-        </div>
+        <StatusMenu onSelect={(s, body) => onAction("status", { status: s, ...body })} />
       </div>
 
-      {/* thread */}
+      {/* 2 · action bar — three equal cells: assign · resolve · window status.
+          Equal-width grid, labels truncate instead of wrapping at narrow widths. */}
+      <div className="grid grid-cols-3 items-center gap-2 border-b border-line px-4 pb-3">
+        <Button variant="secondary" onClick={() => onAction("assign", { user_id: assignedToMe ? null : "me" })} className="w-full min-w-0 px-2">
+          <span className="truncate">{assignedToMe ? "Unassign" : "Assign to me"}</span>
+        </Button>
+        {conversation.status === "resolved" ? (
+          <Button variant="secondary" onClick={() => onAction("status", { status: "open" })} className="w-full min-w-0 px-2">
+            <span className="truncate">Reopen</span>
+          </Button>
+        ) : (
+          <Button variant="secondary" onClick={() => onAction("status", { status: "resolved" })} className="w-full min-w-0 px-2">
+            <span className="truncate">Resolve</span>
+          </Button>
+        )}
+        <span className={`readout flex min-h-[44px] min-w-0 items-center justify-center rounded-full px-2 text-center ${wl.open ? "bg-success-soft text-success" : "bg-warning-soft text-warning"}`}>
+          <span className="truncate">{wl.text}</span>
+        </span>
+      </div>
+
+      {/* 3 · messages — takes remaining height, scrolls independently */}
       <div className="flex-1 space-y-2 overflow-y-auto px-4 py-3" aria-live="polite">
         {messages.length === 0 && <p className="py-10 text-center text-sm text-ink-muted">No messages yet.</p>}
         {messages.map((m) => (
@@ -359,70 +399,72 @@ function ChatPane({ thread, templates, canned, me, onAction, onSent, toast }: {
         <div ref={bottomRef} />
       </div>
 
-      {/* composer */}
-      <div className="border-t border-line p-3">
-        {wl.open ? (
-          <form onSubmit={(e) => { e.preventDefault(); sendReply(); }} className="relative">
-            {cannedOpen && (
-              <div className="absolute bottom-full mb-2 w-full overflow-hidden rounded-2xl border border-line bg-card shadow-candy-lg">
-                <p className="readout border-b border-line px-3 py-1.5 text-ink-muted">Saved replies</p>
-                {cannedMatches.map((c) => (
-                  <button key={c.id} type="button" onClick={() => insertCanned(c)} className="block w-full px-3 py-2 text-left hover:bg-subtle">
-                    <span className="font-mono text-xs text-accent-strong">/{c.shortcut}</span>
-                    <span className="ml-2 text-sm font-medium text-ink">{c.title}</span>
-                    <p className="truncate text-xs text-ink-muted">{c.body}</p>
-                  </button>
-                ))}
-              </div>
-            )}
-            <div className="flex items-end gap-2">
-              <TextInput
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                placeholder="Type a reply, or / for saved replies…"
-                aria-label="Reply"
-              />
-              <IconButton label="Suggest a reply with AI" onClick={suggest} disabled={suggesting} className="bg-accent-soft text-accent-strong hover:bg-accent hover:text-white">
-                {suggesting ? <span className="inline-block size-4 animate-spin rounded-full border-2 border-current border-t-transparent" /> : "✦"}
-              </IconButton>
-              <Button type="submit" variant="primary" loading={sending} disabled={!draft.trim()}>Send</Button>
+      {/* 4 · composer — both paths always visible. Free-form is disabled client-side while
+          the 24h window is closed (the API 422s outside the window — never bypassed);
+          the approved-template path below stays live either way. */}
+      <div className="border-t border-line px-4 py-3">
+        <form onSubmit={(e) => { e.preventDefault(); sendReply(); }} className="relative">
+          {cannedOpen && wl.open && (
+            <div className="absolute bottom-full mb-2 w-full overflow-hidden rounded-2xl border border-line bg-card shadow-candy-lg">
+              <p className="readout border-b border-line px-3 py-1.5 text-ink-muted">Saved replies</p>
+              {cannedMatches.map((c) => (
+                <button key={c.id} type="button" onClick={() => insertCanned(c)} className="block w-full px-3 py-2 text-left hover:bg-subtle">
+                  <span className="font-mono text-xs text-accent-strong">/{c.shortcut}</span>
+                  <span className="ml-2 text-sm font-medium text-ink">{c.title}</span>
+                  <p className="truncate text-xs text-ink-muted">{c.body}</p>
+                </button>
+              ))}
             </div>
+          )}
+          <div className="flex items-center gap-2">
+            <TextInput
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              placeholder={wl.open ? "Type a reply, or / for saved replies…" : "Free-form replies paused — window closed"}
+              aria-label="Reply"
+              disabled={!wl.open}
+              className="min-w-0 flex-1 disabled:cursor-not-allowed disabled:bg-subtle disabled:opacity-60"
+            />
+            <IconButton label="Suggest a reply with AI" onClick={suggest} disabled={suggesting || !wl.open} className="shrink-0 bg-accent-soft text-accent-strong hover:bg-accent hover:text-white">
+              {suggesting ? <span className="inline-block size-4 animate-spin rounded-full border-2 border-current border-t-transparent" /> : "✦"}
+            </IconButton>
+            <Button type="submit" variant="primary" loading={sending} disabled={!draft.trim() || !wl.open} className="shrink-0">Send</Button>
+          </div>
+          {wl.open ? (
             <p className="mt-1 px-1 text-[11px] text-ink-muted">✦ AI drafts a reply from your business profile · / inserts a saved reply</p>
-          </form>
-        ) : (
-          <form onSubmit={(e) => { e.preventDefault(); sendTemplate(); }} className="space-y-2">
-            <p className="readout text-warning">Window closed — re-engage with an approved template</p>
-            <div className="flex gap-2">
-              <Select value={templateId} onChange={(e) => setTemplateId(e.target.value)} aria-label="Template" required>
-                <option value="">Choose template…</option>
-                {approved.map((t) => <option key={t.id} value={t.id}>{t.name} · {t.language}</option>)}
-              </Select>
-              <Button type="submit" variant="primary" loading={sending} disabled={!template}>Send template</Button>
+          ) : (
+            <p className="readout mt-1.5 px-1 text-warning">Window closed — re-engage with an approved template below</p>
+          )}
+        </form>
+
+        <form onSubmit={(e) => { e.preventDefault(); sendTemplate(); }} className="mt-3 space-y-2 border-t border-line pt-3">
+          <p className="readout text-ink-muted">Send an approved template</p>
+          <div className="flex items-center gap-2">
+            <Select value={templateId} onChange={(e) => setTemplateId(e.target.value)} aria-label="Template" required className="min-w-0 flex-1">
+              <option value="">Choose template…</option>
+              {approved.map((t) => <option key={t.id} value={t.id}>{t.name} · {t.language}</option>)}
+            </Select>
+            <Button type="submit" variant={wl.open ? "secondary" : "primary"} loading={sending} disabled={!template} className="shrink-0">Send template</Button>
+          </div>
+          {template && template.variables.length > 1 && (
+            <div className="grid gap-2 sm:grid-cols-2">
+              {template.variables.map((label, i) => i === 0 ? null : (
+                <TextInput key={i} value={values[i] ?? ""} onChange={(e) => setValues((v) => v.map((x, j) => (j === i ? e.target.value : x)))} placeholder={label} aria-label={label} />
+              ))}
             </div>
-            {template && template.variables.length > 1 && (
-              <div className="grid gap-2 sm:grid-cols-2">
-                {template.variables.map((label, i) => i === 0 ? null : (
-                  <TextInput key={i} value={values[i] ?? ""} onChange={(e) => setValues((v) => v.map((x, j) => (j === i ? e.target.value : x)))} placeholder={label} aria-label={label} />
-                ))}
-              </div>
-            )}
-            {template && <p className="rounded-2xl bg-subtle px-3 py-2 text-xs leading-relaxed text-ink-secondary">{renderTemplate(template.body, values, contact.name)}</p>}
-          </form>
-        )}
+          )}
+          {template && <p className="rounded-2xl bg-subtle px-3 py-2 text-xs leading-relaxed text-ink-secondary">{renderTemplate(template.body, values, contact.name)}</p>}
+        </form>
       </div>
     </Card>
   );
 }
 
-function StatusMenu({ status, onSelect }: { status: ConversationStatus; onSelect: (s: ConversationStatus, body?: object) => void }) {
+// Overflow status actions only — Resolve/Reopen live in the ChatPane action bar.
+function StatusMenu({ onSelect }: { onSelect: (s: ConversationStatus, body?: object) => void }) {
   const [open, setOpen] = useState(false);
   return (
-    <div className="relative">
-      {status === "resolved" ? (
-        <Button onClick={() => onSelect("open")}>Reopen</Button>
-      ) : (
-        <Button variant="primary" onClick={() => onSelect("resolved")}>Resolve</Button>
-      )}
+    <div className="relative flex shrink-0 items-center">
       <IconButton label="More status options" onClick={() => setOpen((o) => !o)}>⋯</IconButton>
       {open && (
         <>
@@ -455,19 +497,25 @@ function ContextPanel({ c }: { c: ContactContext }) {
   return (
     <div>
       <div className="mb-4 flex items-center gap-3">
-        <span aria-hidden className="flex size-11 items-center justify-center rounded-full bg-accent/15 text-lg font-bold text-accent-strong">{c.name.charAt(0).toUpperCase()}</span>
-        <div><p className="font-semibold text-ink">{c.name}</p><p className="tabular font-mono text-[11px] text-ink-muted">+{c.wa_id}</p></div>
+        <span aria-hidden className="flex size-11 shrink-0 items-center justify-center rounded-full bg-accent/15 text-lg font-bold leading-none text-accent-strong">{c.name.charAt(0).toUpperCase()}</span>
+        <div className="min-w-0">
+          <p className="truncate font-semibold text-ink">{c.name}</p>
+          <p className="tabular mt-0.5 font-mono text-[11px] leading-none text-ink-muted">+{c.wa_id}</p>
+        </div>
       </div>
       {c.tags.length > 0 && (
-        <div className="mb-4 flex flex-wrap gap-1.5">
-          {c.tags.map((t) => <Badge key={t}>{t}</Badge>)}
+        <div className="mb-4">
+          <p className="mb-1.5 text-sm text-ink-muted">Tags</p>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {c.tags.map((t) => <Badge key={t}>{t}</Badge>)}
+          </div>
         </div>
       )}
       <dl className="space-y-2.5 text-sm">
         {rows.map(([k, v]) => (
           <div key={k} className="flex items-center justify-between gap-3">
-            <dt className="text-ink-muted">{k}</dt>
-            <dd className="text-right font-medium text-ink">{v}</dd>
+            <dt className="shrink-0 text-ink-muted">{k}</dt>
+            <dd className="min-w-0 break-words text-right font-medium text-ink">{v}</dd>
           </div>
         ))}
       </dl>
