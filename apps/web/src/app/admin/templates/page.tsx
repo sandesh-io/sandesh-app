@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useCallback, useEffect, useState } from "react";
 import { AdminTemplateStatus, AdminTemplatesIndex, AdminWorkspacesIndex, adminApi } from "@/lib/admin-api";
 import { Badge, Button, Card, EmptyState, ErrorRetry, Field, PageHeader, PageSkeleton, Select, TextInput } from "@/components/ui";
 
@@ -29,11 +29,22 @@ export function TemplateQualityBadge({ rating }: { rating: string | null }) {
   return <span className="text-sm text-ink-muted">—</span>;
 }
 
+// useSearchParams needs a Suspense boundary at the page level in Next 16.
 export default function AdminTemplatesPage() {
+  return (
+    <Suspense fallback={<PageSkeleton />}>
+      <AdminTemplatesPageInner />
+    </Suspense>
+  );
+}
+
+function AdminTemplatesPageInner() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const [page, setPage] = useState(1);
   const [q, setQ] = useState("");
-  const [status, setStatus] = useState("");
+  // Deep-linkable status filter — the dashboard links to ?status=pending.
+  const [status, setStatus] = useState(searchParams.get("status") ?? "");
   const [category, setCategory] = useState("");
   const [workspaceId, setWorkspaceId] = useState("");
   const [workspaces, setWorkspaces] = useState<{ id: number; name: string }[]>([]);

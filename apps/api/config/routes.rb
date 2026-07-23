@@ -70,6 +70,9 @@ Rails.application.routes.draw do
   namespace :admin do
     post "auth/login", to: "auth#login"
     get "auth/me", to: "auth#me"
+    get "dashboard", to: "dashboard#show"
+    get "notifications", to: "notifications#index"
+    get "audit_logs", to: "audit_logs#index"
     resources :workspaces, only: %i[index show update destroy] do
       member do
         post :suspend

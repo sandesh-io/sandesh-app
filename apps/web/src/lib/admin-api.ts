@@ -160,6 +160,68 @@ export interface AdminTemplateDetail extends AdminTemplateRow {
   blocked_reason: string | null;
 }
 
+export interface AdminOnboardingPoint {
+  date: string;
+  workspaces: number;
+  users: number;
+}
+
+export interface AdminDashboard {
+  stats: {
+    workspaces: number;
+    live: number;
+    suspended: number;
+    users: number;
+    contacts: number;
+    campaigns: number;
+    messages: number;
+    pending_templates: number;
+  };
+  onboarding: AdminOnboardingPoint[];
+  recent_workspaces: {
+    id: number;
+    name: string;
+    live: boolean;
+    suspended: boolean;
+    contacts: number;
+    campaigns: number;
+    created_at: string;
+  }[];
+}
+
+export type AdminNotificationKind = "template_pending" | "workspace_created" | "user_joined";
+
+export interface AdminNotification {
+  kind: AdminNotificationKind;
+  at: string;
+  workspace?: { id: number; name: string };
+  template?: { id: number; name: string; category: string };
+  user?: { id: number; name: string; email: string };
+}
+
+export interface AdminNotificationsIndex {
+  notifications: AdminNotification[];
+  pending_templates: number;
+}
+
+export interface AdminAuditLogRow {
+  id: number;
+  action: string;
+  admin: { name: string; email: string };
+  target_type: string | null;
+  target_id: number | null;
+  metadata: Record<string, unknown>;
+  ip: string | null;
+  created_at: string;
+}
+
+export interface AdminAuditLogsIndex {
+  audit_logs: AdminAuditLogRow[];
+  page: number;
+  per_page: number;
+  total: number;
+}
+
 export interface AdminWorkspaceDetail {
   id: number;
   name: string;
