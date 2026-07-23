@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_07_22_100002) do
+ActiveRecord::Schema[8.1].define(version: 2026_07_22_120002) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -35,7 +35,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_22_100002) do
     t.datetime "updated_at", null: false
     t.index ["email"], name: "index_admin_users_on_email", unique: true
     t.check_constraint "email::text = lower(email::text)", name: "admin_users_email_lower_check"
-    t.check_constraint "role::text = ANY (ARRAY['super_admin'::character varying, 'staff'::character varying]::text[])", name: "admin_users_role_check"
+    t.check_constraint "role::text = ANY (ARRAY['super_admin'::character varying::text, 'staff'::character varying::text])", name: "admin_users_role_check"
   end
 
   create_table "campaigns", force: :cascade do |t|
@@ -271,6 +271,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_22_100002) do
   end
 
   create_table "message_templates", force: :cascade do |t|
+    t.datetime "blocked_at"
+    t.string "blocked_reason"
     t.text "body", null: false
     t.jsonb "buttons", default: [], null: false
     t.string "category", null: false
@@ -290,6 +292,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_22_100002) do
     t.bigint "workspace_id", null: false
     t.index ["workspace_id", "name", "language"], name: "index_message_templates_on_workspace_id_and_name_and_language", unique: true
     t.index ["workspace_id"], name: "index_message_templates_on_workspace_id"
+    t.check_constraint "blocked_at IS NULL OR blocked_reason IS NOT NULL", name: "templates_blocked_reason_check"
     t.check_constraint "category::text = ANY (ARRAY['MARKETING'::character varying::text, 'UTILITY'::character varying::text, 'AUTHENTICATION'::character varying::text])", name: "templates_category_check"
     t.check_constraint "header_type::text = ANY (ARRAY['none'::character varying::text, 'text'::character varying::text, 'image'::character varying::text, 'video'::character varying::text, 'document'::character varying::text])", name: "templates_header_type_check"
     t.check_constraint "status::text = ANY (ARRAY['draft'::character varying::text, 'pending'::character varying::text, 'approved'::character varying::text, 'rejected'::character varying::text, 'paused'::character varying::text])", name: "templates_status_check"
@@ -351,6 +354,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_22_100002) do
 
   create_table "users", force: :cascade do |t|
     t.datetime "created_at", null: false
+    t.datetime "disabled_at"
     t.string "email", null: false
     t.string "name", null: false
     t.string "password_digest", null: false

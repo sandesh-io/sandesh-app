@@ -16,6 +16,10 @@ FactoryBot.define do
     sequence(:email) { |n| "user#{n}@example.com" }
     password { "password1234" }
     role { "owner" }
+
+    trait :disabled do
+      disabled_at { 1.hour.ago }
+    end
   end
 
   factory :admin_user do
@@ -47,6 +51,11 @@ FactoryBot.define do
     status { "approved" }
     body { "Hi {{1}}! Our sale is on — {{2}} off. Reply STOP to opt out." }
     variables { [ "Customer name", "Discount" ] }
+
+    trait :blocked do
+      blocked_at { 1.hour.ago }
+      blocked_reason { "Misleading claims" }
+    end
   end
 
   factory :campaign do
