@@ -27,8 +27,23 @@ class MessageTemplate < ApplicationRecord
   validates :footer_text, length: { maximum: FOOTER_MAX }, allow_blank: true
   validate :marketing_body_includes_opt_out
   validate :buttons_are_valid
+  # Mirrors the DB CHECK: a platform takedown always carries its reason.
+  validates :blocked_reason, presence: true, if: -> { blocked_at.present? }
 
   scope :approved, -> { where(status: "approved") }
+
+  # Operator policy take-down (admin console). Distinct from Meta's status.
+  def blocked?
+    blocked_at.present?
+  end
+
+  def block!(reason)
+    update!(blocked_at: blocked_at || Time.current, blocked_reason: reason)
+  end
+
+  def unblock!
+    update!(blocked_at: nil, blocked_reason: nil)
+  end
 
   def variable_count
     body.scan(/\{\{(\d+)\}\}/).flatten.map(&:to_i).max.to_i

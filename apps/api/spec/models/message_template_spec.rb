@@ -39,6 +39,23 @@ RSpec.describe MessageTemplate do
     end
   end
 
+  describe "platform block" do
+    it "refuses a block without a reason (model + DB invariant)" do
+      template = create(:message_template)
+      expect { template.block!("") }.to raise_error(ActiveRecord::RecordInvalid)
+      expect { template.block!(nil) }.to raise_error(ActiveRecord::RecordInvalid)
+      expect(template.reload.blocked?).to be false
+    end
+
+    it "blocks with a reason and unblocks clean" do
+      template = create(:message_template)
+      template.block!("Prohibited product")
+      expect(template).to have_attributes(blocked?: true, blocked_reason: "Prohibited product")
+      template.unblock!
+      expect(template.reload).to have_attributes(blocked?: false, blocked_at: nil, blocked_reason: nil)
+    end
+  end
+
   describe "#render" do
     it "substitutes variables and falls back to the contact name for blank {{1}}" do
       template = build(:message_template)

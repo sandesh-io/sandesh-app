@@ -18,6 +18,12 @@ module Campaigns
         Rails.logger.warn("Dispatcher: campaign #{@campaign.id} not dispatched — WhatsApp connection incomplete")
         return
       end
+      # The operator may block a template between scheduling and dispatch — a
+      # policy take-down must stop the fan-out, not just new campaign creation.
+      if @campaign.message_template.blocked?
+        Rails.logger.warn("Dispatcher: campaign #{@campaign.id} not dispatched — template blocked by the platform")
+        return
+      end
 
       audience = @campaign.audience.to_a
       @campaign.update!(

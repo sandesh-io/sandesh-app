@@ -89,12 +89,15 @@ function Wordmark({ compact = false }: { compact?: boolean }) {
 export function Shell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
+  // The operator console (/admin) ships its own chrome + auth — stay out of its way.
+  const isAdmin = pathname.startsWith("/admin");
   const isPublic = PUBLIC_PATHS.includes(pathname) || pathname.startsWith("/join/");
   const [ready, setReady] = useState(false);
   const [mode, setMode] = useState<"mock" | "live" | null>(null);
   const [user, setUser] = useState<{ name: string; email: string } | null>(null);
 
   useEffect(() => {
+    if (isAdmin) return;
     if (isPublic) {
       setReady(true);
       return;
@@ -108,12 +111,14 @@ export function Shell({ children }: { children: ReactNode }) {
     api<Settings>("/v1/settings")
       .then((s) => setMode(s.mode))
       .catch(() => setMode(null));
-  }, [isPublic, pathname, router]);
+  }, [isAdmin, isPublic, pathname, router]);
 
   function signOut() {
     clearSession();
     router.replace("/login");
   }
+
+  if (isAdmin) return <>{children}</>;
 
   if (isPublic) {
     return <main className="min-h-screen px-4">{children}</main>;

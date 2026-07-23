@@ -42,6 +42,18 @@ workspace.users.find_or_create_by!(email: "owner@sandesh.dev") do |u|
 end
 puts "Seeded user: owner@sandesh.dev / password1234"
 
+# Platform operator (admin console). Dev only — a known-password cross-tenant
+# super admin must never reach production seeds; real admins come from
+# `rake admin:create`.
+if Rails.env.development?
+  AdminUser.find_or_create_by!(email: "admin@sandesh.dev") do |a|
+    a.name = "Sandesh Operator"
+    a.role = "super_admin"
+    a.password = "password1234"
+  end
+  puts "Seeded admin: admin@sandesh.dev / password1234"
+end
+
 # Per-message pricing deck (USD micros per delivered message). Approximate
 # published Meta rates by market × category; effective-dated so future rate
 # changes append a new row rather than mutating history.

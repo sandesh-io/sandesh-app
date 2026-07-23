@@ -30,6 +30,15 @@ class ApplicationController < ActionController::API
   def authenticate!
     token = request.headers["Authorization"].to_s.delete_prefix("Bearer ").presence
     @current_user = token && User.from_token(token)
-    render json: { error: "Sign in to continue." }, status: :unauthorized unless @current_user
+    return render json: { error: "Sign in to continue." }, status: :unauthorized unless @current_user
+
+    # Operator kill switches: tokens are stateless with a 30-day TTL, so
+    # suspension and account disabling must be enforced per-request, not just
+    # at login.
+    if @current_user.disabled?
+      render json: { error: "This account is disabled." }, status: :forbidden
+    elsif @current_user.workspace.suspended?
+      render json: { error: "This workspace is suspended." }, status: :forbidden
+    end
   end
 end

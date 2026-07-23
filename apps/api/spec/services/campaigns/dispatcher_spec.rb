@@ -27,4 +27,14 @@ RSpec.describe Campaigns::Dispatcher do
     campaign.update!(status: "sending")
     expect { described_class.new(campaign).call }.not_to have_enqueued_job(CampaignSendJob)
   end
+
+  # A scheduled campaign dispatches long after creation — the operator may have
+  # blocked the template in between.
+  it "refuses to fan out a template blocked by the platform (regression)" do
+    create(:contact, workspace:, tags: [ "vip" ])
+    template.block!("Prohibited product")
+
+    expect { described_class.new(campaign).call }.not_to have_enqueued_job(CampaignSendJob)
+    expect(campaign.reload.status).to eq("draft") # untouched, visibly not sent
+  end
 end
