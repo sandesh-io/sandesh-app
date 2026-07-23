@@ -72,6 +72,7 @@ export interface Template {
   buttons: TemplateButton[];
   quality_rating: "GREEN" | "YELLOW" | "RED" | "UNKNOWN";
   rejected_reason: string | null;
+  meta_template_id: string | null;
   created_at: string;
 }
 
@@ -159,7 +160,7 @@ export interface Summary {
   approved_templates: number;
   spend_cents: number;
   inbox: { open: number; unassigned: number; resolved_today: number };
-  needs_attention: { id: number; name: string; snippet: string | null; at: string | null; unread: number }[];
+  needs_attention: { id: number; contact_id: number; name: string; snippet: string | null; at: string | null; unread: number }[];
   daily_activity: { date: string; label: string; count: number }[];
   quality_rating: "GREEN" | "YELLOW" | "RED";
   mode: "mock" | "live";
@@ -168,15 +169,29 @@ export interface Summary {
 
 export interface Settings {
   mode: "mock" | "live";
+  force_mock: boolean;
   phone_number_id: string;
   waba_id: string;
+  business_phone_number: string;
   has_token: boolean;
-  quality_rating: "GREEN" | "YELLOW" | "RED";
+  connection_source: "workspace" | "environment" | "none";
+  token_verified_at: string | null;
+  quality_rating: "GREEN" | "YELLOW" | "RED" | "UNKNOWN";
   messaging_tier: string;
   auto_reply_enabled: boolean;
   business_profile: string;
   auto_reply_rules: AutoReplyRule[];
   ai_configured: boolean;
+}
+
+/** Result of POST /v1/connection/verify against the WhatsApp Business Platform. */
+export interface ConnectionResult {
+  ok: boolean;
+  phone?: string;
+  name?: string;
+  quality_rating?: string;
+  detail?: string;
+  token_expired?: boolean;
 }
 
 export type ConversationStatus = "open" | "pending" | "snoozed" | "resolved";

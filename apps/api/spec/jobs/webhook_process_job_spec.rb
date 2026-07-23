@@ -5,15 +5,15 @@ RSpec.describe WebhookProcessJob do
 
   def inbound_payload(from:, body:, id: "wamid.#{SecureRandom.hex(6)}", profile_name: nil)
     {
-      "entry" => [{
-        "changes" => [{
+      "entry" => [ {
+        "changes" => [ {
           "value" => {
             "metadata" => { "phone_number_id" => workspace.phone_number_id },
-            "contacts" => [{ "wa_id" => from, "profile" => { "name" => profile_name } }.compact],
-            "messages" => [{ "from" => from, "id" => id, "type" => "text", "text" => { "body" => body } }]
+            "contacts" => [ { "wa_id" => from, "profile" => { "name" => profile_name } }.compact ],
+            "messages" => [ { "from" => from, "id" => id, "type" => "text", "text" => { "body" => body } } ]
           }
-        }]
-      }]
+        } ]
+      } ]
     }
   end
 
@@ -55,10 +55,10 @@ RSpec.describe WebhookProcessJob do
     contact = create(:contact, workspace: live, wa_id: "9779851177326", last_inbound_at: nil)
 
     event = WebhookEvent.ingest!(dedupe_key: SecureRandom.hex, payload: {
-      "entry" => [{ "changes" => [{ "value" => {
+      "entry" => [ { "changes" => [ { "value" => {
         "metadata" => { "phone_number_id" => "PNLIVE" },
-        "messages" => [{ "from" => "9779851177326", "id" => "wamid.sim.price1", "type" => "text", "text" => { "body" => "price kati ho?" } }]
-      } }] }]
+        "messages" => [ { "from" => "9779851177326", "id" => "wamid.sim.price1", "type" => "text", "text" => { "body" => "price kati ho?" } } ]
+      } } ] } ]
     })
     described_class.perform_now(event.id)
 
@@ -79,6 +79,195 @@ RSpec.describe WebhookProcessJob do
     contact = create(:contact, workspace:, wa_id: "6141000999", opt_in_status: "opted_in")
     run(inbound_payload(from: "6141000999", body: "STOP"))
     expect(contact.reload.opt_in_status).to eq("opted_out")
+  end
+
+  it "honours UNSUBSCRIBE with the inbound_keyword evidence trail" do
+    contact = create(:contact, workspace:, wa_id: "6141000998", opt_in_status: "opted_in")
+    run(inbound_payload(from: "6141000998", body: "UNSUBSCRIBE"))
+
+    expect(contact.reload.opt_in_status).to eq("opted_out")
+    expect(contact.consent_events.order(:created_at).last)
+      .to have_attributes(event: "opted_out", source: "inbound_keyword")
+  end
+
+  describe "button-tap opt-outs" do
+    def raw_inbound(message)
+      {
+        "entry" => [ { "changes" => [ { "value" => {
+          "metadata" => { "phone_number_id" => workspace.phone_number_id },
+          "messages" => [ message ]
+        } } ] } ]
+      }
+    end
+
+    # A tapped quick-reply "Stop" button arrives as type "button" with no text key —
+    # an advertised unsubscribe button must work, or the opt-out promise is a lie.
+    it "opts out on a quick-reply button tap (type: button)" do
+      contact = create(:contact, workspace:, wa_id: "6141000997", opt_in_status: "opted_in")
+
+      run(raw_inbound(
+        "from" => "6141000997", "id" => "wamid.btn1", "type" => "button",
+        "button" => { "text" => "Stop", "payload" => "STOP_PROMOS" }
+      ))
+
+      expect(contact.reload.opt_in_status).to eq("opted_out")
+      expect(contact.consent_events.order(:created_at).last)
+        .to have_attributes(event: "opted_out", source: "inbound_keyword")
+      expect(contact.messages.inbound.sole.body).to eq("Stop")
+    end
+
+    it "opts out on an interactive button reply" do
+      contact = create(:contact, workspace:, wa_id: "6141000996", opt_in_status: "opted_in")
+
+      run(raw_inbound(
+        "from" => "6141000996", "id" => "wamid.btn2", "type" => "interactive",
+        "interactive" => { "button_reply" => { "id" => "stop", "title" => "Stop" } }
+      ))
+
+      expect(contact.reload.opt_in_status).to eq("opted_out")
+      expect(contact.messages.inbound.sole.body).to eq("Stop")
+    end
+  end
+
+  # Regression: a previous attempt stored the message row, then died before the
+  # opt-out. Dropping the STOP on retry because "the message already exists" would
+  # permanently lose an unsubscribe — the opt-out must run outside the dedupe guard.
+  it "still honours STOP on retry when the message row already exists" do
+    workspace.update!(auto_reply_enabled: true)
+    contact = create(:contact, workspace:, wa_id: "6141000995", opt_in_status: "opted_in")
+    create(:message, workspace:, contact:, direction: "inbound", body: "STOP",
+                     status: "delivered", wa_message_id: "wamid.retry.stop")
+
+    expect {
+      run(inbound_payload(from: "6141000995", body: "STOP", id: "wamid.retry.stop"))
+    }.not_to change(Message, :count)
+
+    expect(AutoReplyJob).not_to have_been_enqueued # no second bot reply either
+    expect(contact.reload.opt_in_status).to eq("opted_out")
+    expect(contact.consent_events.order(:created_at).last)
+      .to have_attributes(event: "opted_out", source: "inbound_keyword")
+  end
+
+  describe "delivery receipts" do
+    def receipt_payload(id:, status:, errors: nil)
+      {
+        "entry" => [ { "changes" => [ { "value" => {
+          "metadata" => { "phone_number_id" => workspace.phone_number_id },
+          "statuses" => [ { "id" => id, "status" => status, "errors" => errors }.compact ]
+        } } ] } ]
+      }
+    end
+
+    it "records Meta's error verdict on a failed receipt" do
+      message = create(:message, workspace:, status: "sent", wa_message_id: "wamid.out.err1")
+
+      run(receipt_payload(id: "wamid.out.err1", status: "failed",
+                          errors: [ { "code" => 131049, "title" => "Frequency cap hit" } ]))
+
+      expect(message.reload).to have_attributes(status: "failed", error_message: "131049: Frequency cap hit")
+    end
+
+    # 131050 = the user tapped WhatsApp's own "stop marketing messages" — an opt-out
+    # signal as binding as an inbound STOP, delivered as a failed receipt.
+    it "opts the contact out on Meta's marketing opt-out code (131050)" do
+      contact = create(:contact, workspace:, opt_in_status: "opted_in")
+      create(:message, workspace:, contact:, status: "sent", wa_message_id: "wamid.out.opt1")
+
+      run(receipt_payload(id: "wamid.out.opt1", status: "failed",
+                          errors: [ { "code" => 131050, "title" => "Marketing messages stopped" } ]))
+
+      expect(contact.reload.opt_in_status).to eq("opted_out")
+      expect(contact.consent_events.order(:created_at).last)
+        .to have_attributes(event: "opted_out", source: "meta_marketing_optout")
+    end
+
+    # Regression: Meta retries + out-of-order delivery mean a `failed` receipt can land
+    # after the message was already read. It must neither regress the status nor bill
+    # the campaign funnel twice (delivered AND failed for the same message).
+    it "ignores a late failed receipt after read — no status regression, no failed_count bump" do
+      campaign = create(:campaign, workspace:)
+      message = create(:message, workspace:, campaign:, status: "read", wa_message_id: "wamid.out.read1")
+
+      run(receipt_payload(id: "wamid.out.read1", status: "failed"))
+
+      expect(message.reload.status).to eq("read")
+      expect(campaign.reload.failed_count).to eq(0)
+    end
+
+    it "still counts a failed receipt that lands before delivery" do
+      campaign = create(:campaign, workspace:)
+      message = create(:message, workspace:, campaign:, status: "sent", wa_message_id: "wamid.out.sent1")
+
+      run(receipt_payload(id: "wamid.out.sent1", status: "failed"))
+
+      expect(message.reload.status).to eq("failed")
+      expect(campaign.reload.failed_count).to eq(1)
+    end
+  end
+
+  describe "tenant routing" do
+    it "never guesses a tenant for an unknown phone_number_id — acked, no workspace touched" do
+      workspace # the would-be Workspace.first
+      payload = inbound_payload(from: "9779800000001", body: "hello")
+      payload["entry"][0]["changes"][0]["value"]["metadata"]["phone_number_id"] = "PN_NOBODY"
+
+      event = WebhookEvent.ingest!(dedupe_key: SecureRandom.hex, payload:)
+      expect { described_class.perform_now(event.id) }
+        .to not_change(Contact, :count)
+        .and not_change(Message, :count)
+
+      event.reload
+      expect(event.processed_at).to be_present # acked — Meta must not keep retrying
+      expect(event.processing_error).to include("PN_NOBODY")
+    end
+
+    it "still processes delivery receipts alongside an unroutable change" do
+      message = create(:message, workspace:, status: "sent", wa_message_id: "wamid.out1")
+      event = WebhookEvent.ingest!(dedupe_key: SecureRandom.hex, payload: {
+        "entry" => [ { "changes" => [ { "value" => {
+          "metadata" => { "phone_number_id" => "PN_NOBODY" },
+          "statuses" => [ { "id" => "wamid.out1", "status" => "delivered" } ]
+        } } ] } ]
+      })
+
+      described_class.perform_now(event.id)
+      expect(message.reload.status).to eq("delivered")
+    end
+  end
+
+  describe "template status updates" do
+    def status_event(event_name, template_id, reason: nil)
+      WebhookEvent.ingest!(dedupe_key: SecureRandom.hex, payload: {
+        "entry" => [ { "changes" => [ {
+          "field" => "message_template_status_update",
+          "value" => { "event" => event_name, "message_template_id" => template_id, "reason" => reason }.compact
+        } ] } ]
+      })
+    end
+
+    it "drives a template pending → approved → rejected from Meta's verdicts" do
+      template = create(:message_template, workspace:, status: "pending", meta_template_id: "meta-77")
+
+      described_class.perform_now(status_event("APPROVED", "meta-77").id)
+      expect(template.reload).to have_attributes(status: "approved", rejected_reason: nil)
+
+      described_class.perform_now(status_event("REJECTED", "meta-77", reason: "INVALID_FORMAT").id)
+      expect(template.reload).to have_attributes(status: "rejected", rejected_reason: "INVALID_FORMAT")
+    end
+
+    it "records the pause reason so the UI can explain it" do
+      template = create(:message_template, workspace:, status: "approved", meta_template_id: "meta-88")
+
+      described_class.perform_now(status_event("PAUSED", "meta-88", reason: "Negative feedback").id)
+      expect(template.reload).to have_attributes(status: "paused", rejected_reason: "Negative feedback")
+    end
+
+    it "ignores verdicts for unknown templates without erroring" do
+      event = status_event("APPROVED", "meta-nobody")
+      described_class.perform_now(event.id)
+      expect(event.reload.processed_at).to be_present
+      expect(event.processing_error).to be_nil
+    end
   end
 
   it "is idempotent — a re-delivered inbound is not stored twice" do

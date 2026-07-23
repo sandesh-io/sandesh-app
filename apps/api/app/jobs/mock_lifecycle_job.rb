@@ -18,12 +18,10 @@ class MockLifecycleJob < ApplicationJob
 
     case stage
     when :delivered
-      message.advance_status!("delivered")
-      bump(message, :delivered_count)
+      advance(message, "delivered", :delivered_count)
       self.class.set(wait: rand(3..9).seconds).perform_later(message_id, :read) if rand < 0.7
     when :read
-      message.advance_status!("read")
-      bump(message, :read_count)
+      advance(message, "read", :read_count)
       self.class.set(wait: rand(3..10).seconds).perform_later(message_id, :reply) if rand < 0.35
     when :reply
       simulate_reply(message)
@@ -32,6 +30,15 @@ class MockLifecycleJob < ApplicationJob
 
   private
 
+  # Only count what actually moved. advance_status! is forward-only, so a retry (or a
+  # real receipt that already advanced the message) is a no-op — bumping regardless
+  # would inflate the campaign funnel past its own total.
+  def advance(message, status, counter)
+    before = message.status
+    message.advance_status!(status)
+    bump(message, counter) unless message.status == before
+  end
+
   def bump(message, counter)
     Campaign.update_counters(message.campaign_id, counter => 1) if message.campaign_id
   end
@@ -39,12 +46,18 @@ class MockLifecycleJob < ApplicationJob
   def simulate_reply(message)
     contact = message.contact
     body = REPLIES.sample
-    inbound = contact.workspace.messages.create!(
-      contact:, direction: "inbound", body:, status: "delivered",
-      wa_message_id: "wamid.mock.#{SecureRandom.hex(8)}"
-    )
+    # Deterministic id: a retry after a mid-method crash finds the reply it already
+    # created instead of minting a duplicate (and double-bumping replied_count).
+    inbound = contact.workspace.messages.create_or_find_by!(wa_message_id: "wamid.mock.reply.#{message.id}") do |m|
+      m.contact = contact
+      m.direction = "inbound"
+      m.body = body
+      m.status = "delivered"
+    end
     contact.update!(last_inbound_at: Time.current)
-    contact.opt_out! if body == "STOP"
+    contact.opt_out!(source: "inbound_keyword") if Contact.opt_out_message?(inbound.body)
+    return unless inbound.previously_new_record?
+
     bump(message, :replied_count)
     AutoReplyJob.perform_later(inbound.id) if contact.workspace.auto_reply_enabled?
   end

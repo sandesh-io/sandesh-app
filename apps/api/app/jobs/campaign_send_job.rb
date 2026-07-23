@@ -1,20 +1,45 @@
 # Sends one campaign message to one contact. Idempotent: skips if a message
 # for this (campaign, contact) pair already exists — safe to retry.
 class CampaignSendJob < ApplicationJob
+  # A transient send failure (Meta rate limit, network): retried with backoff.
+  # Terminal Meta errors (frequency cap, missing template…) never raise this —
+  # retrying them just burns attempts against a verdict that won't change.
+  class RetryableSendError < StandardError; end
+
+  MAX_SEND_ATTEMPTS = 3
+
   queue_as :campaigns
   retry_on StandardError, wait: :polynomially_longer, attempts: 3
+  retry_on RetryableSendError, wait: :polynomially_longer, attempts: MAX_SEND_ATTEMPTS + 1
 
   def perform(campaign_id, contact_id)
     campaign = Campaign.find(campaign_id)
     contact = Contact.find(contact_id)
     return unless campaign.status == "sending" # paused / canceled mid-send → stop
     return if campaign.messages.exists?(contact_id: contact.id)
-    return unless contact.opt_in_status == "opted_in" # consent may have changed since enqueue
+
+    # Consent may have changed since enqueue. The skip must shrink the finish line:
+    # total_count was set when this job was queued, and finalize compares it against
+    # sent+failed — a silent skip would leave the campaign in "sending" forever.
+    unless contact.opt_in_status == "opted_in"
+      Campaign.update_counters(campaign.id, total_count: -1)
+      finalize(campaign)
+      return
+    end
 
     template = campaign.message_template
     result = Whatsapp::Client.for(campaign.workspace).send_template(
       contact:, template:, values: campaign.variable_values
     )
+
+    # No message recorded yet for this contact (idempotency guard above), so a
+    # retry re-attempts the send cleanly. Out of attempts → fall through and
+    # record the failure so the campaign can still finalize.
+    if !result.ok? && result.retryable? && executions <= MAX_SEND_ATTEMPTS
+      raise RetryableSendError, result.error
+    end
+
+    flag_template_out_of_sync(template, result)
 
     message = campaign.messages.create!(
       workspace: campaign.workspace,
@@ -30,9 +55,23 @@ class CampaignSendJob < ApplicationJob
     MockLifecycleJob.perform_later(message.id) unless campaign.workspace.live?
 
     finalize(campaign)
+  rescue ActiveRecord::RecordNotUnique
+    # A racing duplicate job won the unique (campaign_id, contact_id) index —
+    # its row and counter bump stand; this one has nothing left to record.
+    nil
   end
 
   private
+
+  # 132000/132001 mean our local copy diverged from what Meta approved. Pause
+  # it locally (with the reason) so the UI prompts a re-sync instead of letting
+  # every remaining send fail the same way on the next campaign.
+  def flag_template_out_of_sync(template, result)
+    return if result.ok? || !Whatsapp::Error.template_out_of_sync?(result.error_code)
+    return if template.status == "paused"
+
+    template.update!(status: "paused", rejected_reason: result.error)
+  end
 
   def finalize(campaign)
     campaign.reload

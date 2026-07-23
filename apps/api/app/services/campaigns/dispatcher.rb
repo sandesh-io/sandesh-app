@@ -12,6 +12,12 @@ module Campaigns
 
     def call
       return unless LAUNCHABLE.include?(@campaign.status)
+      # Credentials may have changed between scheduling and dispatch — never
+      # mock-blast a half-connected workspace (guarded at create too).
+      if @campaign.workspace.connection_incomplete?
+        Rails.logger.warn("Dispatcher: campaign #{@campaign.id} not dispatched — WhatsApp connection incomplete")
+        return
+      end
 
       audience = @campaign.audience.to_a
       @campaign.update!(

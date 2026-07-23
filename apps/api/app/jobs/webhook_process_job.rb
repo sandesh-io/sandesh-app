@@ -8,17 +8,32 @@ class WebhookProcessJob < ApplicationJob
     event = WebhookEvent.find(webhook_event_id)
     return if event.processed_at.present?
 
+    unrouted = []
     Array(event.payload["entry"]).each do |entry|
       Array(entry["changes"]).each do |change|
+        if change["field"] == "message_template_status_update"
+          process_template_status(change["value"] || {})
+          next
+        end
+
         value = change["value"] || {}
         # Multi-tenant routing: Meta stamps every event with the receiving number.
-        workspace = Workspace.find_by(phone_number_id: value.dig("metadata", "phone_number_id")) || Workspace.first
+        # No match → never guess a tenant; ack and record it instead (below).
+        workspace = Workspace.find_by(phone_number_id: value.dig("metadata", "phone_number_id"))
         process_statuses(Array(value["statuses"]))
-        process_inbound(workspace, value)
+        if workspace
+          process_inbound(workspace, value)
+        elsif Array(value["messages"]).any?
+          unrouted << value.dig("metadata", "phone_number_id").to_s.presence
+        end
       end
     end
 
-    event.update!(processed_at: Time.current, processing_error: nil)
+    # Unroutable inbounds are acked, not retried — retrying can't conjure the
+    # workspace, and Meta would keep redelivering forever.
+    error = "unroutable phone_number_id: #{unrouted.uniq.compact.join(', ')}" if unrouted.any?
+    Rails.logger.warn("WebhookProcessJob: #{error} (event #{event.id})") if error
+    event.update!(processed_at: Time.current, processing_error: error)
   rescue StandardError => e
     event&.update(processing_error: e.message)
     raise
@@ -26,11 +41,31 @@ class WebhookProcessJob < ApplicationJob
 
   private
 
+  # Meta's template review verdicts: {event, message_template_id, reason}.
+  # meta_template_id is Meta-globally unique, so the lookup is tenant-safe.
+  def process_template_status(value)
+    template = MessageTemplate.find_by(meta_template_id: value["message_template_id"].to_s) or return
+    status = Whatsapp::Templates::StatusMap.local_for(value["event"]) or return
+
+    template.update!(
+      status:,
+      rejected_reason: %w[rejected paused].include?(status) ? value["reason"].presence : nil
+    )
+  end
+
+  # WhatsApp-level marketing opt-out: Meta fails the send and tells us the user
+  # stopped marketing messages in-app. That's an opt-out signal as binding as STOP.
+  META_MARKETING_OPTOUT_CODE = 131050
+
   def process_statuses(statuses)
     statuses.each do |st|
       message = Message.find_by(wa_message_id: st["id"]) or next
       before = message.status
       message.advance_status!(st["status"])
+
+      if st["status"] == "failed"
+        record_failure_details(message, st, advanced: message.status != before)
+      end
       next if message.campaign_id.nil? || message.status == before
 
       case message.status
@@ -39,6 +74,26 @@ class WebhookProcessJob < ApplicationJob
       when "failed" then Campaign.update_counters(message.campaign_id, failed_count: 1)
       end
     end
+  end
+
+  # Keep Meta's error verdict — without the code, a frequency-cap failure (131049)
+  # and a hard opt-out (131050) look identical to "message failed".
+  def record_failure_details(message, st, advanced:)
+    error = Array(st["errors"]).first || {}
+    code = error["code"]
+    detail = [ code, error["title"].presence || error["message"].presence ].compact.join(": ").presence
+
+    if advanced
+      message.update!(error_message: detail) if detail && message.error_message.blank?
+    else
+      # Late failed receipt suppressed by the forward-only guard — keep a trace so
+      # the raw receipt history stays reconstructable for compliance reporting.
+      Rails.logger.info("WebhookProcessJob: suppressed late failed receipt for #{message.wa_message_id} (#{detail || 'no error detail'})")
+    end
+
+    return unless code.to_i == META_MARKETING_OPTOUT_CODE
+    contact = message.contact
+    contact.opt_out!(source: "meta_marketing_optout") unless contact.opt_in_status == "opted_out"
   end
 
   def process_inbound(workspace, value)
@@ -66,7 +121,7 @@ class WebhookProcessJob < ApplicationJob
         c.opt_in_status = "unknown"
       end
 
-      body = im.dig("text", "body") || "[non-text message]"
+      body = inbound_body(im)
 
       # Idempotent: Meta retries webhooks and jobs retry — the unique wa_message_id index
       # would otherwise raise on a duplicate and wedge the retry loop.
@@ -76,11 +131,35 @@ class WebhookProcessJob < ApplicationJob
         m.body = body
         m.status = "delivered"
       end
+
+      # Opt-out runs OUTSIDE the new-record guard: if a previous attempt stored the
+      # message but died before opting out, the retry must still honour the STOP —
+      # dropping an unsubscribe permanently is a legal violation, not a dupe.
+      if opt_out_signal?(im, body) && contact.opt_in_status != "opted_out"
+        contact.opt_out!(source: "inbound_keyword")
+      end
       next unless message.previously_new_record? # already processed this exact inbound
 
       contact.update!(last_inbound_at: Time.current)
-      contact.opt_out! if body.match?(/\A\s*stop\s*\z/i) # honour STOP immediately
       AutoReplyJob.perform_later(message.id) if workspace.auto_reply_enabled?
     end
+  end
+
+  # A tapped quick-reply button (the template's "Stop" button) arrives as type
+  # "button" / "interactive", not "text" — reading only text.body would render an
+  # advertised unsubscribe button non-functional.
+  def inbound_body(im)
+    im.dig("text", "body") ||
+      im.dig("button", "text") ||
+      im.dig("interactive", "button_reply", "title") ||
+      "[non-text message]"
+  end
+
+  # Check the visible text AND the button payload — Meta sends the developer-set
+  # payload alongside the label, and either can carry the opt-out intent.
+  def opt_out_signal?(im, body)
+    Contact.opt_out_message?(body) ||
+      Contact.opt_out_message?(im.dig("button", "payload")) ||
+      Contact.opt_out_message?(im.dig("interactive", "button_reply", "id"))
   end
 end

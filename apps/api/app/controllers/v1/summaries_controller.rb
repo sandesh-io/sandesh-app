@@ -28,16 +28,16 @@ module V1
         },
 
         # conversations needing an owner (up to 5) — actionable list
-        needs_attention: ws.conversations.unassigned.where.not(status: "resolved").by_activity.limit(5).map do |c|
-          last = c.contact.messages.max_by(&:created_at)
-          { id: c.id, name: c.contact.name, snippet: last&.body, at: last&.created_at, unread: c.unread_count }
+        needs_attention: ws.conversations.unassigned.where.not(status: "resolved").by_activity.includes(:contact).limit(5).map do |c|
+          last = c.contact.messages.order(:created_at).last
+          { id: c.id, contact_id: c.contact_id, name: c.contact.name, snippet: last&.body, at: last&.created_at, unread: c.unread_count }
         end,
 
         # 7-day outbound activity for the trend chart (oldest → newest)
         daily_activity: daily_activity(ws),
 
         quality_rating: ws.quality_rating,
-        mode: ws.mode,
+        mode: ws.live? ? "live" : "mock", # derived — the stored column can lag until the next save
         recent_campaigns: ws.campaigns.order(created_at: :desc).limit(5).map do |c|
           c.as_json(only: %i[id name status created_at]).merge(counts: c.counts)
         end

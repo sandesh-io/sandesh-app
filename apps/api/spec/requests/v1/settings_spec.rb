@@ -68,6 +68,39 @@ RSpec.describe "V1::Settings" do
       expect(response.parsed_body).to include("mode" => "mock", "has_token" => false)
     end
 
+    describe "owner gate" do
+      let(:member) { create(:user, workspace: user.workspace, role: "member") }
+
+      it "403s a member touching any connection credential" do
+        { phone_number_id: "555009", waba_id: "777009",
+          access_token: "EAAG-sneaky", force_mock: true }.each do |key, value|
+          patch "/v1/settings", params: { key => value }, headers: auth_headers(member), as: :json
+          expect(response).to have_http_status(:forbidden), "#{key} was not owner-gated"
+        end
+
+        ws = user.workspace.reload
+        expect(ws.phone_number_id).to be_nil
+        expect(ws.access_token).to be_nil
+        expect(ws.force_mock).to be(false)
+      end
+
+      it "still lets a member edit the auto-reply configuration" do
+        patch "/v1/settings",
+              params: { auto_reply_enabled: true, business_profile: "We sell shoes.",
+                        auto_reply_rules: [ { keywords: %w[price], reply: "From $49" } ] },
+              headers: auth_headers(member), as: :json
+
+        expect(response).to have_http_status(:ok)
+        expect(user.workspace.reload).to have_attributes(auto_reply_enabled: true, business_profile: "We sell shoes.")
+      end
+
+      it "lets the owner change the connection" do
+        patch "/v1/settings", params: { phone_number_id: "555010" }, headers: auth_headers(user), as: :json
+        expect(response).to have_http_status(:ok)
+        expect(user.workspace.reload.phone_number_id).to eq("555010")
+      end
+    end
+
     it "422s when the phone number id is already claimed by another workspace" do
       create(:workspace, phone_number_id: "TAKEN")
 

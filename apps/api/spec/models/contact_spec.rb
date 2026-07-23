@@ -26,6 +26,23 @@ RSpec.describe Contact do
     end
   end
 
+  describe ".opt_out_message?" do
+    it "matches the accepted opt-out keywords despite case, whitespace and punctuation" do
+      [ "STOP", "Stop!", " unsubscribe. ", "cancel", "end", "quit",
+        "optout", "opt out", "OPT OUT", "opt-out", "unsub", "remove me",
+        "Remove me!", "revoke", "stopall" ].each do |body|
+        expect(described_class.opt_out_message?(body)).to be(true), "expected #{body.inspect} to opt out"
+      end
+    end
+
+    it "never opts out on a sentence that merely contains a keyword" do
+      [ "stop by the shop tomorrow", "please cancel my order", "please remove me",
+        "remove me from your list", "the end is near", "can I quit my plan?", "", nil ].each do |body|
+        expect(described_class.opt_out_message?(body)).to be(false), "expected #{body.inspect} NOT to opt out"
+      end
+    end
+  end
+
   describe "#opt_in! / #opt_out!" do
     it "records consent evidence on opt-in" do
       contact = create(:contact, opt_in_status: "unknown", opted_in_at: nil, opt_in_source: nil)

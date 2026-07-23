@@ -5,13 +5,94 @@ RSpec.describe "V1::Conversations" do
   let(:workspace) { user.workspace }
   let!(:template) { create(:message_template, workspace:) }
 
+  describe "POST /v1/conversations" do
+    it "opens a thread for a contact who has never messaged in" do
+      contact = create(:contact, workspace:)
+
+      expect {
+        post "/v1/conversations", params: { contact_id: contact.id }, headers: auth_headers(user), as: :json
+      }.to change(workspace.conversations, :count).by(1)
+
+      expect(response).to have_http_status(:created)
+      expect(workspace.conversations.sole.contact_id).to eq(contact.id)
+    end
+
+    it "reuses the existing thread instead of duplicating it" do
+      contact = create(:contact, workspace:)
+      convo = workspace.conversations.create!(contact:)
+
+      expect {
+        post "/v1/conversations", params: { contact_id: contact.id }, headers: auth_headers(user), as: :json
+      }.not_to change(Conversation, :count)
+
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["id"]).to eq(convo.id)
+    end
+
+    it "404s for another tenant's contact id" do
+      foreign_contact = create(:contact) # own workspace via factory
+
+      expect {
+        post "/v1/conversations", params: { contact_id: foreign_contact.id }, headers: auth_headers(user), as: :json
+      }.not_to change(Conversation, :count)
+
+      expect(response).to have_http_status(:not_found)
+    end
+  end
+
+  describe "PATCH /v1/conversations/:id/assign" do
+    let(:contact) { create(:contact, workspace:) }
+    let(:convo) { workspace.conversations.create!(contact:) }
+
+    it "assigns to me" do
+      patch "/v1/conversations/#{convo.id}/assign", params: { user_id: "me" }, headers: auth_headers(user), as: :json
+      expect(response).to have_http_status(:ok)
+      expect(convo.reload.assigned_user_id).to eq(user.id)
+    end
+
+    it "assigns a teammate and unassigns with null" do
+      teammate = create(:user, workspace:, role: "member")
+
+      patch "/v1/conversations/#{convo.id}/assign", params: { user_id: teammate.id }, headers: auth_headers(user), as: :json
+      expect(convo.reload.assigned_user_id).to eq(teammate.id)
+
+      patch "/v1/conversations/#{convo.id}/assign", params: { user_id: nil }, headers: auth_headers(user), as: :json
+      expect(response).to have_http_status(:ok)
+      expect(convo.reload.assigned_user_id).to be_nil
+    end
+
+    # Regression: an unscoped user id would hand this customer conversation to
+    # someone in another tenant.
+    it "404s a user id from another workspace" do
+      outsider = create(:user)
+
+      patch "/v1/conversations/#{convo.id}/assign", params: { user_id: outsider.id }, headers: auth_headers(user), as: :json
+
+      expect(response).to have_http_status(:not_found)
+      expect(convo.reload.assigned_user_id).to be_nil
+    end
+  end
+
+  describe "PATCH /v1/conversations/:id/read" do
+    it "queues a read receipt for the latest inbound (blue ticks)" do
+      contact = create(:contact, workspace:)
+      convo = workspace.conversations.create!(contact:)
+      create(:message, workspace:, contact:, direction: "inbound", status: "delivered", wa_message_id: "wamid.in.9")
+
+      expect {
+        patch "/v1/conversations/#{convo.id}/read", headers: auth_headers(user)
+      }.to have_enqueued_job(MarkReadJob)
+      expect(response).to have_http_status(:ok)
+    end
+  end
+
   describe "POST /v1/conversations/:id/send_template" do
     it "sends an approved template to an opted-in contact outside the window" do
       contact = create(:contact, workspace:, last_inbound_at: nil) # window closed
       convo = workspace.conversations.create!(contact:)
 
       post "/v1/conversations/#{convo.id}/send_template",
-           params: { message_template_id: template.id, variable_values: ["", "10%"] },
+           params: { message_template_id: template.id, variable_values: [ "", "10%" ] },
            headers: auth_headers(user)
 
       expect(response).to have_http_status(:created)
@@ -49,6 +130,20 @@ RSpec.describe "V1::Conversations" do
       convo = workspace.conversations.create!(contact:)
       post "/v1/conversations/#{convo.id}/reply", params: { body: "hi" }, headers: auth_headers(user)
       expect(response).to have_http_status(:unprocessable_entity)
+    end
+
+    # Regression: mock mode has no Meta webhooks — without the simulated lifecycle
+    # a demo reply would sit at "sent" forever.
+    it "enqueues the mock lifecycle on a mock workspace so the reply doesn't stall at sent" do
+      contact = create(:contact, workspace:, last_inbound_at: 1.hour.ago)
+      convo = workspace.conversations.create!(contact:)
+
+      expect {
+        post "/v1/conversations/#{convo.id}/reply", params: { body: "On its way!" }, headers: auth_headers(user)
+      }.to have_enqueued_job(MockLifecycleJob)
+
+      expect(response).to have_http_status(:created)
+      expect(contact.messages.outbound.sole.status).to eq("sent")
     end
   end
 end

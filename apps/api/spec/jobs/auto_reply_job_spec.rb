@@ -1,7 +1,7 @@
 require "rails_helper"
 
 RSpec.describe AutoReplyJob do
-  let(:workspace) { create(:workspace, auto_reply_enabled: true, auto_reply_rules: [{ "keywords" => ["price"], "reply" => "From $49!" }]) }
+  let(:workspace) { create(:workspace, auto_reply_enabled: true, auto_reply_rules: [ { "keywords" => [ "price" ], "reply" => "From $49!" } ]) }
   let(:contact) { create(:contact, workspace:, last_inbound_at: Time.current) }
   let(:inbound) { create(:message, workspace:, contact:, direction: "inbound", body: "price?", status: "delivered") }
 
@@ -21,6 +21,14 @@ RSpec.describe AutoReplyJob do
   it "stays silent on STOP" do
     stop = create(:message, workspace:, contact:, direction: "inbound", body: "STOP", status: "delivered")
     described_class.perform_now(stop.id)
+    expect(contact.messages.outbound.count).to eq(0)
+  end
+
+  # Regression: the guard now uses Contact.opt_out_message?, not a bare STOP regex —
+  # chatting back to any unsubscribe wording undermines the opt-out.
+  it "stays silent on every opt-out phrasing, not just STOP" do
+    unsub = create(:message, workspace:, contact:, direction: "inbound", body: "unsubscribe", status: "delivered")
+    described_class.perform_now(unsub.id)
     expect(contact.messages.outbound.count).to eq(0)
   end
 

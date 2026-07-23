@@ -30,6 +30,10 @@ module V1
     def create
       campaign = build_campaign
 
+      if current_workspace.connection_incomplete?
+        return render json: { error: "Your WhatsApp connection is incomplete — finish adding credentials in Settings (or switch on demo mode) before sending. Sends would otherwise be simulated while looking real." },
+                      status: :unprocessable_entity
+      end
       if campaign.message_template.nil?
         return render json: { error: "Pick a template." }, status: :unprocessable_entity
       end
@@ -69,13 +73,29 @@ module V1
     # POST /v1/campaigns/:id/resume — re-queue the remaining (unsent) audience.
     def resume
       campaign = current_workspace.campaigns.find(params[:id])
-      return conflict("Only a paused campaign can be resumed.") unless campaign.status == "paused"
 
-      campaign.update!(status: "sending", paused_at: nil)
-      already = campaign.messages.pluck(:contact_id).to_set
-      campaign.audience.where.not(id: already).find_each do |contact|
-        CampaignSendJob.perform_later(campaign.id, contact.id)
+      # Lock: two concurrent resumes would both read "paused", both enqueue the
+      # remaining audience, and race CampaignSendJob's exists? guard into
+      # double-messaging customers.
+      remaining = []
+      campaign.with_lock do
+        return conflict("Only a paused campaign can be resumed.") unless campaign.status == "paused"
+
+        already = campaign.messages.distinct.pluck(:contact_id).compact
+        remaining = campaign.audience.where.not(id: already).to_a
+
+        # The audience can shrink while a campaign is paused (opt-outs, deletions).
+        # total_count is the finish line CampaignSendJob checks, so leaving the
+        # pre-pause number in place strands the campaign in "sending" forever.
+        if remaining.empty?
+          campaign.update!(status: "completed", completed_at: Time.current, paused_at: nil,
+                           total_count: already.size)
+        else
+          campaign.update!(status: "sending", paused_at: nil, total_count: already.size + remaining.size)
+        end
       end
+
+      remaining.each { |contact| CampaignSendJob.perform_later(campaign.id, contact.id) }
       render json: serialize(campaign)
     end
 

@@ -33,7 +33,10 @@ Rails.application.routes.draw do
       end
     end
     resources :message_templates, only: %i[index create] do
-      collection { get :library }
+      collection do
+        get :library
+        post :sync
+      end
       member do
         post :duplicate
         post :resubmit
@@ -48,7 +51,7 @@ Rails.application.routes.draw do
         post :duplicate
       end
     end
-    resources :conversations, only: %i[index show] do
+    resources :conversations, only: %i[index show create] do
       member do
         post :reply
         post :send_template

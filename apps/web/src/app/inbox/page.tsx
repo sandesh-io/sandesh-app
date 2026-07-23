@@ -92,6 +92,7 @@ function InboxContent() {
   const [query, setQuery] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
+  const startingRef = useRef(false); // one start-conversation request per deep link, not one per poll
   const [thread, setThread] = useState<Thread | null>(null);
   const [tab, setTab] = useState<"details" | "notes">("details");
 
@@ -110,13 +111,27 @@ function InboxContent() {
       .catch((e) => setError(e.message));
   }, [filter, query]);
 
-  // Auto-open the latest conversation (list is activity-sorted, so [0] is newest)
-  // — or the deep-linked one — as soon as conversations load and none is picked.
+  // Deep links from Contacts and the dashboard carry a CONTACT id, not a conversation
+  // id — the whole point is messaging someone who may have no thread yet. Open theirs
+  // if it exists, otherwise start one. No deep link: open the newest (list is
+  // activity-sorted, so [0] is it).
   useEffect(() => {
-    if (selected != null || !conversations || conversations.length === 0) return;
-    const target = deepLink && conversations.some((c) => c.id === Number(deepLink)) ? Number(deepLink) : conversations[0].id;
-    setSelected(target);
-  }, [conversations, selected, deepLink]);
+    if (selected != null || !conversations) return;
+
+    if (deepLink) {
+      const existing = conversations.find((c) => c.contact_id === Number(deepLink));
+      if (existing) { setSelected(existing.id); return; }
+      if (startingRef.current) return;
+      startingRef.current = true;
+      api<{ id: number }>("/v1/conversations", { method: "POST", body: JSON.stringify({ contact_id: Number(deepLink) }) })
+        .then((c) => { setSelected(c.id); loadList(); })
+        .catch((e) => setError(e.message))
+        .finally(() => { startingRef.current = false; });
+      return;
+    }
+
+    if (conversations.length > 0) setSelected(conversations[0].id);
+  }, [conversations, selected, deepLink, loadList]);
 
   const loadThread = useCallback(() => {
     if (selected == null) return;
@@ -210,12 +225,12 @@ function InboxContent() {
         </Card>
 
         {/* ── CENTER: chat ── */}
-        {conversations.length === 0 ? (
+        {conversations.length === 0 && selected == null ? (
           <Card className="flex items-center justify-center">
             <EmptyState title="No conversations yet" description="When a customer replies to a campaign — or you message someone from Contacts — the thread opens here." />
           </Card>
         ) : !thread ? (
-          <Card className="flex items-center justify-center"><p className="text-sm text-ink-muted">Opening latest conversation…</p></Card>
+          <Card className="flex items-center justify-center"><p className="text-sm text-ink-muted">Opening conversation…</p></Card>
         ) : (
           <ChatPane thread={thread} templates={templates} canned={canned} me={me} onAction={convoAction} onSent={() => { loadThread(); loadList(); }} toast={toast} />
         )}

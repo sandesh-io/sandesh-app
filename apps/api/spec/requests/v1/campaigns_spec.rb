@@ -30,7 +30,7 @@ RSpec.describe "V1::Campaigns" do
     it "dispatches immediately with no schedule" do
       create(:contact, workspace:, tags: %w[promo])
       expect {
-        post "/v1/campaigns", params: { name: "Now", message_template_id: template.id, audience_tags: %w[promo], variable_values: ["", "10%"] },
+        post "/v1/campaigns", params: { name: "Now", message_template_id: template.id, audience_tags: %w[promo], variable_values: [ "", "10%" ] },
              headers: auth_headers(user), as: :json
       }.to have_enqueued_job(CampaignDispatchJob)
       expect(response.parsed_body["status"]).to eq("draft")
@@ -40,7 +40,7 @@ RSpec.describe "V1::Campaigns" do
       create(:contact, workspace:, tags: %w[promo])
       expect {
         post "/v1/campaigns",
-             params: { name: "Later", message_template_id: template.id, audience_tags: %w[promo], variable_values: ["", "10%"], scheduled_at: 2.hours.from_now.iso8601 },
+             params: { name: "Later", message_template_id: template.id, audience_tags: %w[promo], variable_values: [ "", "10%" ], scheduled_at: 2.hours.from_now.iso8601 },
              headers: auth_headers(user), as: :json
       }.not_to have_enqueued_job(CampaignDispatchJob)
       expect(response.parsed_body["status"]).to eq("scheduled")
@@ -50,6 +50,27 @@ RSpec.describe "V1::Campaigns" do
       post "/v1/campaigns", params: { name: "x", message_template_id: template.id, audience_tags: %w[nobody] },
            headers: auth_headers(user), as: :json
       expect(response).to have_http_status(:unprocessable_entity)
+    end
+
+    it "refuses a half-connected workspace instead of silently mock-blasting" do
+      workspace.update!(access_token: "tok-but-no-number")
+      create(:contact, workspace:, tags: %w[promo])
+
+      post "/v1/campaigns", params: { name: "x", message_template_id: template.id, audience_tags: %w[promo], variable_values: [ "", "10%" ] },
+           headers: auth_headers(user), as: :json
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to match(/incomplete/)
+    end
+
+    it "allows the same workspace once pinned to demo mode" do
+      workspace.update!(access_token: "tok-but-no-number", force_mock: true)
+      create(:contact, workspace:, tags: %w[promo])
+
+      post "/v1/campaigns", params: { name: "x", message_template_id: template.id, audience_tags: %w[promo], variable_values: [ "", "10%" ] },
+           headers: auth_headers(user), as: :json
+
+      expect(response).to have_http_status(:created)
     end
   end
 
@@ -69,6 +90,47 @@ RSpec.describe "V1::Campaigns" do
         post "/v1/campaigns/#{campaign.id}/resume", headers: auth_headers(user)
       }.to have_enqueued_job(CampaignSendJob).exactly(1).times # only the unsent contact
       expect(campaign.reload.status).to eq("sending")
+    end
+
+    # Regression: total_count is the finish line CampaignSendJob checks. The audience
+    # can shrink while paused (opt-outs, deletions) — a stale pre-pause total strands
+    # the campaign in "sending" forever.
+    it "recomputes total_count on resume as already-messaged + remaining audience" do
+      already = create(:contact, workspace:, tags: %w[promo])
+      create(:message, workspace:, campaign:, contact: already, direction: "outbound")
+      2.times { create(:contact, workspace:, tags: %w[promo]) }
+      campaign.update!(status: "paused", audience_tags: %w[promo], total_count: 9) # stale finish line
+
+      expect {
+        post "/v1/campaigns/#{campaign.id}/resume", headers: auth_headers(user)
+      }.to have_enqueued_job(CampaignSendJob).exactly(2).times
+
+      expect(campaign.reload).to have_attributes(status: "sending", total_count: 3)
+    end
+
+    it "completes immediately when the remaining audience shrank to zero" do
+      already = create(:contact, workspace:, tags: %w[promo])
+      create(:message, workspace:, campaign:, contact: already, direction: "outbound")
+      campaign.update!(status: "paused", audience_tags: %w[promo])
+      already.opt_out!(source: "agent") # nobody left to send to
+
+      expect {
+        post "/v1/campaigns/#{campaign.id}/resume", headers: auth_headers(user)
+      }.not_to have_enqueued_job(CampaignSendJob)
+
+      expect(campaign.reload).to have_attributes(status: "completed", total_count: 1)
+      expect(campaign.completed_at).to be_present
+    end
+
+    it "422s a resume on a campaign that is not paused" do
+      campaign.update!(status: "sending")
+
+      expect {
+        post "/v1/campaigns/#{campaign.id}/resume", headers: auth_headers(user)
+      }.not_to have_enqueued_job(CampaignSendJob)
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to match(/paused/)
     end
 
     it "cancels a sending campaign" do

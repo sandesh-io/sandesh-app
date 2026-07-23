@@ -14,7 +14,7 @@ class AutoReplyJob < ApplicationJob
     contact = inbound.contact
     return unless workspace.auto_reply_enabled?
     return if contact.opt_in_status == "opted_out" # STOP already processed — stay silent
-    return if inbound.body.match?(/\A\s*stop\s*\z/i)
+    return if Contact.opt_out_message?(inbound.body) # never chat back to an unsubscribe
     # Don't reply twice to the same inbound (retry safety)
     return if contact.messages.outbound.where(automated: true).where("created_at > ?", inbound.created_at).exists?
 

@@ -30,6 +30,62 @@ RSpec.describe "V1::Auth" do
       post "/v1/auth/login", params: { email: "a@b.com", password: "nope-nope" }
       expect(response).to have_http_status(:unauthorized)
     end
+
+    describe "rate limiting" do
+      it "429s the 7th attempt for the same email within the window" do
+        6.times { post "/v1/auth/login", params: { email: "a@b.com", password: "wrong-guess" } }
+        expect(response).to have_http_status(:unauthorized) # still guessing, not yet throttled
+
+        post "/v1/auth/login", params: { email: "a@b.com", password: "wrong-guess" }
+        expect(response).to have_http_status(:too_many_requests)
+        expect(response.parsed_body["error"]).to match(/Too many attempts/)
+      end
+
+      it "does not block a successful login under the limit" do
+        5.times { post "/v1/auth/login", params: { email: "a@b.com", password: "wrong-guess" } }
+
+        post "/v1/auth/login", params: { email: "a@b.com", password: "password1234" }
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body["token"]).to be_present
+      end
+
+      it "keeps blocking even the correct password once the limit is hit" do
+        6.times { post "/v1/auth/login", params: { email: "a@b.com", password: "wrong-guess" } }
+
+        post "/v1/auth/login", params: { email: "a@b.com", password: "password1234" }
+        expect(response).to have_http_status(:too_many_requests) # blocked until the window expires
+      end
+
+      it "resets the failure counter on a successful login" do
+        5.times { post "/v1/auth/login", params: { email: "a@b.com", password: "wrong-guess" } }
+        post "/v1/auth/login", params: { email: "a@b.com", password: "password1234" }
+        expect(response).to have_http_status(:ok)
+
+        # A fresh full run of failures is needed again before the block kicks in.
+        6.times do
+          post "/v1/auth/login", params: { email: "a@b.com", password: "wrong-guess" }
+          expect(response).to have_http_status(:unauthorized)
+        end
+        post "/v1/auth/login", params: { email: "a@b.com", password: "wrong-guess" }
+        expect(response).to have_http_status(:too_many_requests)
+      end
+
+      it "never counts successful logins — a busy shared login is not throttled" do
+        10.times do
+          post "/v1/auth/login", params: { email: "a@b.com", password: "password1234" }
+          expect(response).to have_http_status(:ok)
+        end
+      end
+
+      it "throttles per email — other accounts stay unaffected" do
+        create(:user, email: "c@d.com", password: "password1234")
+        7.times { post "/v1/auth/login", params: { email: "a@b.com", password: "wrong-guess" } }
+        expect(response).to have_http_status(:too_many_requests)
+
+        post "/v1/auth/login", params: { email: "c@d.com", password: "password1234" }
+        expect(response).to have_http_status(:ok)
+      end
+    end
   end
 
   describe "tenancy isolation" do
@@ -42,7 +98,7 @@ RSpec.describe "V1::Auth" do
       expect(response.parsed_body).to eq([])
 
       get "/v1/contacts", headers: auth_headers(other)
-      expect(response.parsed_body.map { |c| c["name"] }).to eq(["Their Customer"])
+      expect(response.parsed_body.map { |c| c["name"] }).to eq([ "Their Customer" ])
     end
   end
 

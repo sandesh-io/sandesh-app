@@ -45,6 +45,21 @@ module V1
       render json: template
     end
 
+    # POST /v1/message_templates/sync — mirror the WABA's templates from Meta,
+    # so templates created in WhatsApp Manager become sendable here.
+    def sync
+      unless current_workspace.live?
+        return render json: { error: "Connect your WhatsApp credentials first — there is nothing to sync in mock mode." }, status: :unprocessable_entity
+      end
+
+      result = Whatsapp::Templates::Import.call(current_workspace)
+      if result.ok
+        render json: { created: result.created, updated: result.updated, skipped: result.skipped }
+      else
+        render json: { error: result.error }, status: :bad_gateway
+      end
+    end
+
     # GET /v1/message_templates/library — curated starter templates by use-case.
     # One-click "Use this" prefills the builder (big onboarding/selling feature).
     def library
@@ -56,14 +71,17 @@ module V1
     def template_params
       params.permit(
         :name, :language, :category, :body, :header_type, :header_text, :footer_text,
-        variables: [], sample_values: [], buttons: [%i[type text url phone]]
+        variables: [], sample_values: [], buttons: [ %i[type text url phone] ]
       )
     end
 
     def submit_for_review(template)
-      # Live mode: submit to Meta's WABA templates endpoint (phase 2).
-      # Mock mode: auto-approve shortly so the flow is demoable.
-      MockTemplateReviewJob.set(wait: 8.seconds).perform_later(template.id) unless current_workspace.live?
+      if current_workspace.live?
+        TemplateSubmitJob.perform_later(template.id)
+      else
+        # Mock mode: auto-approve shortly so the flow is demoable.
+        MockTemplateReviewJob.set(wait: 8.seconds).perform_later(template.id)
+      end
     end
 
     def unique_name(base)
