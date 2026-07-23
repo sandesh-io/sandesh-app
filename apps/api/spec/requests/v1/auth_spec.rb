@@ -42,7 +42,7 @@ RSpec.describe "V1::Auth" do
       expect(response.parsed_body).to eq([])
 
       get "/v1/contacts", headers: auth_headers(other)
-      expect(response.parsed_body.map { |c| c["name"] }).to eq(["Their Customer"])
+      expect(response.parsed_body.map { |c| c["name"] }).to eq([ "Their Customer" ])
     end
   end
 

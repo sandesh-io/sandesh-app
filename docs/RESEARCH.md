@@ -52,7 +52,7 @@
 
 ### Developer facts
 - Graph API **v25.0** current (v26 ~Sep 2026). `POST graph.facebook.com/v25.0/{phone_number_id}/messages`.
-- Free **test number**: messages to 5 verified recipients, zero cost — perfect for this POC's live mode.
+- Free **test number**: messages to 5 verified recipients, zero cost — perfect for this POC's live mode. Connection walkthrough: [GO_LIVE.md](GO_LIVE.md).
 - One HTTPS webhook per app (verify-token handshake): statuses (sent/delivered/read/failed) + inbound messages. Answer 200 fast.
 
 ## 3. Competitive landscape

@@ -39,7 +39,7 @@ module V1
       {
         id: ws.id,
         name: ws.name,
-        mode: ws.mode,
+        mode: ws.live? ? "live" : "mock", # derived — the stored column can lag until the next save
         created_at: ws.created_at,
         member_count: ws.users.count
       }

@@ -1,0 +1,112 @@
+# Go Live — connecting Sandesh to the WhatsApp Business Platform
+
+Sandesh has no "live switch". A workspace is **live the moment credentials
+resolve** — either from `apps/api/.env` (single business) or from per-workspace
+overrides in **Settings → WhatsApp** (multi-tenant). Until then every send is
+simulated by the built-in mock, and a workspace can be pinned to that demo
+behaviour with the **Demo mode** toggle in Settings.
+
+This runbook takes you from nothing to a real send + reply round-trip using
+Meta's **free test number** (up to 5 verified recipient numbers — the intended
+proving ground before a real number is connected).
+
+## 1. Create the Meta app
+
+1. [developers.facebook.com](https://developers.facebook.com) → **Create App**
+   → type **Business**.
+2. Add the **WhatsApp** product. This provisions a test WhatsApp Business
+   Account (WABA) and a free test phone number.
+3. On **WhatsApp → API Setup**, note:
+   - **Phone number ID** (numeric ID, *not* the phone number)
+   - **WhatsApp Business Account ID** (WABA ID)
+   - A **temporary access token** (expires in 24 h — fine for a first test).
+     For anything durable, create a **System User** in Business Settings and
+     generate a token with `whatsapp_business_messaging` +
+     `whatsapp_business_management` permissions.
+4. Add your own phone as a **recipient number** and verify it (the test number
+   can message up to 5 verified recipients).
+
+## 2. Configure Sandesh
+
+Fill in `apps/api/.env` (copy from `.env.example` if you don't have one):
+
+```
+WHATSAPP_ACCESS_TOKEN=<token>
+WHATSAPP_PHONE_NUMBER_ID=<phone number id>
+WHATSAPP_WABA_ID=<waba id>
+WHATSAPP_APP_SECRET=<Meta app → Settings → Basic → App secret>
+WHATSAPP_VERIFY_TOKEN=<any string you choose>
+```
+
+Restart the API (`cd apps/api && bin/dev`). That's the whole switch: Settings
+now shows **Live**, and the sidebar pill flips too. Alternatively paste the
+same three credentials into **Settings → WhatsApp** for one workspace only.
+
+> **Demo workspaces:** if you want to keep demoing without Meta, toggle
+> **Demo mode** on in Settings — it pins the workspace to the simulator even
+> when `.env` is filled.
+
+## 3. Verify the connection
+
+Settings → WhatsApp → **Test connection**. Success shows your verified name,
+display number and quality rating, and stamps "Verified" on the workspace.
+Failures are spelled out (an expired temporary token is the most common — paste
+a fresh one).
+
+## 4. Subscribe the webhook
+
+Inbound messages, delivery receipts and template review verdicts all arrive by
+webhook. The endpoint is `POST /webhooks/whatsapp` on the API (`:3451`).
+
+1. Expose it publicly. For local dev use a tunnel, e.g.
+   `cloudflared tunnel --url http://localhost:3451` or `ngrok http 3451`.
+2. Meta app → **WhatsApp → Configuration → Webhook**:
+   - Callback URL: `https://<public-host>/webhooks/whatsapp`
+   - Verify token: exactly your `WHATSAPP_VERIFY_TOKEN`
+3. Click **Verify and save** — Meta performs the handshake against the API.
+4. Under **Webhook fields**, subscribe to **messages** and
+   **message_template_status_update**.
+
+Signatures: with `WHATSAPP_APP_SECRET` set, every delivery is verified against
+`X-Hub-Signature-256` and forgeries are rejected. In production the secret is
+**required** — unsigned webhooks are refused outright.
+
+## 5. Templates
+
+Business-initiated messages outside the 24-hour window are approved templates
+only. Two ways to get one:
+
+- **Create in Sandesh** (Templates → New): submitted straight to Meta for
+  review; status flips to *approved* automatically via webhook when the verdict
+  arrives (minutes to 24 h; test WABAs usually approve in minutes).
+- **Sync from Meta** (Templates → Sync from Meta): imports templates that
+  already exist on the WABA, including status and quality. Use this too if a
+  campaign ever fails with "template out of sync".
+
+Note: marketing templates need an opt-out line ("Reply STOP to opt out") — both
+Meta and AU/UK law expect it, and Sandesh enforces it at creation.
+
+## 6. First live send
+
+1. Make sure your verified recipient exists as an **opted-in contact**
+   (Contacts → import or add; consent source is recorded).
+2. Create a campaign with the approved template → send.
+3. Watch the campaign counters move on real webhooks: sent → delivered → read.
+4. Reply from your phone — the message lands in the Inbox and opens the
+   24-hour window for free-form replies.
+5. Reply `STOP` — the contact is opted out immediately and excluded from
+   future campaigns (consent event recorded).
+
+## Troubleshooting
+
+| Symptom | Likely cause |
+|---|---|
+| Settings still shows Mock after filling `.env` | API not restarted, or Demo mode pinned on, or token+phone-number-id not both set |
+| Test connection: "token expired/invalid" | Temporary token lapsed — generate a new one (or mint a System User token) |
+| Webhook verify fails in Meta dashboard | `WHATSAPP_VERIFY_TOKEN` mismatch, or tunnel not reaching `:3451` |
+| Inbound replies never appear | Webhook not subscribed to **messages**, or signature rejected (check `WHATSAPP_APP_SECRET` matches the app) |
+| Campaign fails "template … out of sync" | Template edited/removed on Meta's side — press **Sync from Meta** |
+| Sends fail with per-user marketing limit | Meta caps marketing messages a person receives per day across all businesses — not retryable, try a different recipient |
+| Campaign 422 "connection is incomplete" | One of token / phone number ID is missing — finish Settings or enable Demo mode |
+
+Reference: `docs/RESEARCH.md` (platform rules, pricing, quality tiers).

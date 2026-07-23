@@ -47,10 +47,10 @@ puts "Seeded user: owner@sandesh.dev / password1234"
 # changes append a new row rather than mutating history.
 RATES = {
   # market => { MARKETING, UTILITY, AUTHENTICATION }  (in micros)
-  "AU"      => [61_600, 28_000, 28_000],
-  "GB"      => [49_000, 20_000, 20_000],
-  "NP"      => [73_200, 11_300, 11_300],
-  "DEFAULT" => [50_000, 20_000, 20_000]
+  "AU"      => [ 61_600, 28_000, 28_000 ],
+  "GB"      => [ 49_000, 20_000, 20_000 ],
+  "NP"      => [ 73_200, 11_300, 11_300 ],
+  "DEFAULT" => [ 50_000, 20_000, 20_000 ]
 }
 RATES.each do |market, (mkt, util, auth)|
   { "MARKETING" => mkt, "UTILITY" => util, "AUTHENTICATION" => auth }.each do |category, micros|
@@ -63,10 +63,10 @@ puts "Seeded #{MessageRate.count} message rates"
 
 # Canned replies (typed as /shortcut in the composer)
 [
-  ["hours", "Opening hours", "We're open Mon-Sat, 9am-6pm. How can we help, {{name}}?"],
-  ["thanks", "Thank you", "Thank you {{name}}! Let us know if there's anything else we can do."],
-  ["shipping", "Shipping info", "Hi {{name}}, standard delivery is 2-3 business days. Free across Sydney metro!"],
-  ["stock", "Check stock", "Let me check that for you, {{name}} — one moment please."]
+  [ "hours", "Opening hours", "We're open Mon-Sat, 9am-6pm. How can we help, {{name}}?" ],
+  [ "thanks", "Thank you", "Thank you {{name}}! Let us know if there's anything else we can do." ],
+  [ "shipping", "Shipping info", "Hi {{name}}, standard delivery is 2-3 business days. Free across Sydney metro!" ],
+  [ "stock", "Check stock", "Let me check that for you, {{name}} — one moment please." ]
 ].each do |shortcut, title, body|
   workspace.canned_replies.find_or_create_by!(shortcut:) { |r| r.title = title; r.body = body }
 end
