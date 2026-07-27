@@ -121,6 +121,14 @@ class WebhookProcessJob < ApplicationJob
         c.opt_in_status = "unknown"
       end
 
+      # A reaction is not a chat message — it decorates one. It gets no bubble and no
+      # auto-reply, but it IS an inbound user event, so the 24h window still moves.
+      if im["type"] == "reaction"
+        process_reaction(workspace, contact, im)
+        touch_window(contact, inbound_timestamp(im) || Time.current)
+        next
+      end
+
       body = inbound_body(im)
 
       # Idempotent: Meta retries webhooks and jobs retry — the unique wa_message_id index
@@ -141,19 +149,46 @@ class WebhookProcessJob < ApplicationJob
 
       # Window bookkeeping also runs outside the guard: a retry that finds the stored
       # message must still open the 24h window if the first attempt died before this.
-      # Anchored to Meta's inbound timestamp (the clock the 24h window actually runs
-      # on) so webhook/queue/retry latency can't hold the window open after Meta
-      # closed it. The guard is a single conditional UPDATE, not read-then-write:
-      # jobs run concurrently (GoodJob threads), and a stale in-memory check could
-      # let a retried old event overwrite a newer inbound's timestamp.
-      anchor = inbound_timestamp(im) || message.created_at
-      Contact.where(id: contact.id)
-             .where("last_inbound_at IS NULL OR last_inbound_at < ?", anchor)
-             .update_all(last_inbound_at: anchor, updated_at: Time.current)
+      touch_window(contact, inbound_timestamp(im) || message.created_at)
       next unless message.previously_new_record? # already processed this exact inbound
 
       AutoReplyJob.perform_later(message.id) if workspace.auto_reply_enabled?
     end
+  end
+
+  # The customer reacted to (or un-reacted from) one of our messages. Meta omits the
+  # `emoji` key entirely when a reaction is removed — an empty emoji is the removal
+  # signal, not a blank reaction.
+  #
+  # Tenant-safe by construction: the target is looked up inside this workspace, so a
+  # reaction quoting another tenant's wamid finds nothing and is dropped.
+  def process_reaction(workspace, contact, im)
+    target_wamid = im.dig("reaction", "message_id").to_s
+    target = workspace.messages.find_by(wa_message_id: target_wamid)
+    if target.nil?
+      Rails.logger.info("WebhookProcessJob: reaction for unknown message #{target_wamid}")
+      return
+    end
+    # Never attribute a reaction to the wrong conversation.
+    return if target.contact_id != contact.id
+
+    emoji = im.dig("reaction", "emoji").to_s
+    if emoji.empty?
+      target.reactions.by_contact.destroy_all
+    else
+      MessageReaction.set!(message: target, actor: "contact", emoji:, wa_message_id: im["id"])
+    end
+  end
+
+  # Anchored to Meta's inbound timestamp (the clock the 24h window actually runs on)
+  # so webhook/queue/retry latency can't hold the window open after Meta closed it.
+  # A single conditional UPDATE, not read-then-write: jobs run concurrently (GoodJob
+  # threads), and a stale in-memory check could let a retried old event overwrite a
+  # newer inbound's timestamp.
+  def touch_window(contact, anchor)
+    Contact.where(id: contact.id)
+           .where("last_inbound_at IS NULL OR last_inbound_at < ?", anchor)
+           .update_all(last_inbound_at: anchor, updated_at: Time.current)
   end
 
   # Meta stamps each inbound with the customer's send time (epoch seconds). Clamped

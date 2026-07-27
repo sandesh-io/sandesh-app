@@ -31,7 +31,7 @@ module V1
       render json: {
         conversation: detail(convo),
         contact: contact_context(convo.contact),
-        messages: convo.messages.order(:created_at),
+        messages: convo.messages.includes(reactions: :user).order(:created_at).map(&:inbox_json),
         notes: convo.conversation_notes.includes(:user).order(:created_at)
                      .map { |n| n.as_json(only: %i[id body created_at]).merge(author: n.user.name) }
       }
@@ -55,7 +55,7 @@ module V1
       # Mock mode has no Meta webhooks, so nothing else would ever move this off
       # "sent" — the simulation has to stand in for the receipts.
       MockLifecycleJob.perform_later(message.id) if result.ok? && !current_workspace.live?
-      render json: message, status: result.ok? ? :created : :bad_gateway
+      render json: message.inbox_json, status: result.ok? ? :created : :bad_gateway
     end
 
     # Message ONE contact outside the window: approved template only.
@@ -78,7 +78,7 @@ module V1
         status: result.ok? ? "sent" : "failed", wa_message_id: result.wa_message_id, error_message: result.error
       )
       MockLifecycleJob.perform_later(message.id) if result.ok? && !current_workspace.live?
-      render json: message, status: result.ok? ? :created : :bad_gateway
+      render json: message.inbox_json, status: result.ok? ? :created : :bad_gateway
     end
 
     # PATCH /v1/conversations/:id/assign  body: { user_id | "me" | null }

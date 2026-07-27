@@ -5,11 +5,12 @@ import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import { api } from "@/lib/api";
 import { renderTemplate } from "@/lib/format";
 import {
-  Badge, Button, Card, EmptyState, ErrorRetry, IconButton, PageSkeleton, SegmentedTabs, Select, TextInput, useToast,
+  Badge, Button, Card, EmptyState, ErrorRetry, IconButton, PageSkeleton, SegmentedTabs, Select,
+  TextInput, useToast,
 } from "@/components/ui";
 import {
   CannedReply, ContactContext, Conversation, ConversationCounts, ConversationNote,
-  ConversationStatus, Message, MessageStatus, Template,
+  ConversationStatus, Message, MessageReaction, MessageStatus, Template,
 } from "@/lib/types";
 
 type Filter = "all" | "mine" | "unassigned" | "open" | "resolved";
@@ -337,6 +338,27 @@ function ChatPane({ thread, templates, canned, me, onAction, onSent, toast }: {
     }
   }
 
+  // Reactions refresh the thread rather than patching state in place — the poll
+  // (every 4s) is the source of truth, and a half-applied local edit would flicker
+  // back on the next tick.
+  async function react(m: Message, emoji: string) {
+    try {
+      await api(`/v1/messages/${m.id}/reaction`, { method: "POST", body: JSON.stringify({ emoji }) });
+      onSent();
+    } catch (e) {
+      toast.show("error", e instanceof Error ? e.message : "Could not react.");
+    }
+  }
+
+  async function unreact(m: Message) {
+    try {
+      await api(`/v1/messages/${m.id}/reaction`, { method: "DELETE" });
+      onSent();
+    } catch (e) {
+      toast.show("error", e instanceof Error ? e.message : "Could not remove the reaction.");
+    }
+  }
+
   async function suggest() {
     setSuggesting(true);
     try {
@@ -385,16 +407,13 @@ function ChatPane({ thread, templates, canned, me, onAction, onSent, toast }: {
       <div className="flex-1 space-y-2 overflow-y-auto px-4 py-3" aria-live="polite">
         {messages.length === 0 && <p className="py-10 text-center text-sm text-ink-muted">No messages yet.</p>}
         {messages.map((m) => (
-          <div key={m.id} className={`flex ${m.direction === "outbound" ? "justify-end" : "justify-start"}`}>
-            <div className={`max-w-[75%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed ${m.direction === "outbound" ? "rounded-br-md bg-wa-out text-ink" : "rounded-bl-md border border-line bg-card text-ink"}`}>
-              {m.body}
-              <span className="mt-1 block text-right font-mono text-[10px] text-ink-muted">
-                {m.automated && <span className="mr-1.5 rounded-full bg-accent-soft px-1.5 py-px text-accent-strong">AUTO</span>}
-                {new Date(m.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-                {m.direction === "outbound" && <MessageTicks status={m.status} />}
-              </span>
-            </div>
-          </div>
+          <MessageRow
+            key={m.id}
+            m={m}
+            contactName={contact.name}
+            onReact={(emoji) => react(m, emoji)}
+            onUnreact={() => unreact(m)}
+          />
         ))}
         <div ref={bottomRef} />
       </div>
@@ -456,7 +475,127 @@ function ChatPane({ thread, templates, canned, me, onAction, onSent, toast }: {
           {template && <p className="rounded-2xl bg-subtle px-3 py-2 text-xs leading-relaxed text-ink-secondary">{renderTemplate(template.body, values, contact.name)}</p>}
         </form>
       </div>
+
     </Card>
+  );
+}
+
+// ── One message: bubble + reactions ─────────────────────────────────────────
+
+const QUICK_EMOJI = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
+
+function MessageRow({ m, contactName, onReact, onUnreact }: {
+  m: Message;
+  contactName: string;
+  onReact: (emoji: string) => void;
+  onUnreact: () => void;
+}) {
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const outbound = m.direction === "outbound";
+  const side = outbound ? "justify-end" : "justify-start";
+  const time = new Date(m.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const ownReaction = m.reactions.find((r) => r.actor === "agent") ?? null;
+
+  return (
+    <div className={`group flex items-center gap-1 ${side}`}>
+      <div className="max-w-[75%]">
+        <div className={`whitespace-pre-wrap rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed ${outbound ? "rounded-br-md bg-wa-out text-ink" : "rounded-bl-md border border-line bg-card text-ink"}`}>
+          {m.body}
+          <span className="mt-1 block text-right font-mono text-[10px] text-ink-muted">
+            {m.automated && <span className="mr-1.5 rounded-full bg-accent-soft px-1.5 py-px text-accent-strong">AUTO</span>}
+            {time}
+            {outbound && <MessageTicks status={m.status} />}
+          </span>
+        </div>
+
+        {/* Reaction chips hang off the bubble's bottom edge, WhatsApp-style. */}
+        {m.reactions.length > 0 && (
+          <div className={`-mt-1.5 flex flex-wrap gap-1 ${outbound ? "justify-end" : "justify-start"}`}>
+            {m.reactions.map((r) => {
+              const isOwn = r.actor === "agent";
+              const who = r.actor === "contact" ? contactName : r.by ?? "your team";
+              return (
+                <button
+                  key={r.id}
+                  type="button"
+                  onClick={isOwn ? onUnreact : undefined}
+                  disabled={!isOwn}
+                  title={isOwn ? `${who} reacted ${r.emoji} — click to remove` : `${who} reacted ${r.emoji}`}
+                  aria-label={isOwn ? `Remove your ${r.emoji} reaction` : `${who} reacted ${r.emoji}`}
+                  className={`shadow-candy inline-flex items-center gap-1 rounded-full border bg-card px-1.5 py-0.5 text-[13px] leading-none ${
+                    isOwn ? "springy border-accent-soft hover:border-accent" : "cursor-default border-line"
+                  }`}
+                >
+                  {r.emoji}
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Hover/focus tools sit outside the bubble. The Cloud API only accepts
+          reactions to messages the customer sent, so our own outbound messages
+          get no react button — it would just produce a 422. */}
+      {!outbound && (
+        <MessageTools
+          pickerOpen={pickerOpen}
+          setPickerOpen={setPickerOpen}
+          ownReaction={ownReaction}
+          onReact={onReact}
+          onUnreact={onUnreact}
+        />
+      )}
+    </div>
+  );
+}
+
+function MessageTools({ pickerOpen, setPickerOpen, ownReaction, onReact, onUnreact }: {
+  pickerOpen: boolean;
+  setPickerOpen: (v: boolean) => void;
+  ownReaction: MessageReaction | null;
+  onReact: (emoji: string) => void;
+  onUnreact: () => void;
+}) {
+  return (
+    <div className="relative flex shrink-0 items-center opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
+      <IconButton label="React to this message" onClick={() => setPickerOpen(!pickerOpen)} className="size-7">
+        <svg aria-hidden viewBox="0 0 20 20" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.6">
+          <circle cx="10" cy="10" r="7" />
+          <path d="M7.2 11.8a3.4 3.4 0 0 0 5.6 0" strokeLinecap="round" />
+          <circle cx="7.6" cy="8" r="0.85" fill="currentColor" stroke="none" />
+          <circle cx="12.4" cy="8" r="0.85" fill="currentColor" stroke="none" />
+        </svg>
+      </IconButton>
+
+      {pickerOpen && (
+        <>
+          <div className="fixed inset-0 z-10" onClick={() => setPickerOpen(false)} aria-hidden />
+          <div role="group" aria-label="Pick a reaction" className="shadow-candy-lg absolute bottom-full left-0 z-20 mb-1 flex items-center gap-0.5 rounded-full border border-line bg-card px-1.5 py-1">
+            {QUICK_EMOJI.map((e) => (
+              <button
+                key={e}
+                type="button"
+                aria-label={`React ${e}`}
+                onClick={() => { onReact(e); setPickerOpen(false); }}
+                className={`springy grid size-8 place-items-center rounded-full text-base hover:bg-subtle ${ownReaction?.emoji === e ? "bg-accent-soft" : ""}`}
+              >
+                {e}
+              </button>
+            ))}
+            {ownReaction && (
+              <button
+                type="button"
+                onClick={() => { onUnreact(); setPickerOpen(false); }}
+                className="readout springy ml-0.5 rounded-full px-2 py-1.5 text-ink-muted hover:bg-subtle hover:text-ink"
+              >
+                Remove
+              </button>
+            )}
+          </div>
+        </>
+      )}
+    </div>
   );
 }
 

@@ -323,6 +323,97 @@ RSpec.describe WebhookProcessJob do
     end
   end
 
+  describe "inbound reactions" do
+    # Meta omits the `emoji` key entirely when the customer removes a reaction.
+    def reaction_payload(from:, target:, emoji: nil, id: "wamid.reaction.1")
+      reaction = { "message_id" => target }
+      reaction["emoji"] = emoji if emoji
+      {
+        "entry" => [ {
+          "changes" => [ {
+            "value" => {
+              "metadata" => { "phone_number_id" => workspace.phone_number_id },
+              "contacts" => [ { "wa_id" => from } ],
+              "messages" => [ { "from" => from, "id" => id, "type" => "reaction", "reaction" => reaction } ]
+            }
+          } ]
+        } ]
+      }
+    end
+
+    let(:contact) { create(:contact, workspace:, wa_id: "6141000999", last_inbound_at: nil) }
+    let!(:target) { create(:message, workspace:, contact:, wa_message_id: "wamid.ours.1") }
+
+    it "records the customer's reaction without adding a message bubble" do
+      expect { run(reaction_payload(from: contact.wa_id, target: "wamid.ours.1", emoji: "❤️")) }
+        .not_to change(workspace.messages, :count)
+
+      expect(target.reactions.sole).to have_attributes(actor: "contact", emoji: "❤️", user_id: nil)
+    end
+
+    it "opens the 24h window — a reaction is still an inbound user event" do
+      run(reaction_payload(from: contact.wa_id, target: "wamid.ours.1", emoji: "👍"))
+
+      expect(contact.reload.window_open?).to be(true)
+    end
+
+    it "replaces the previous emoji instead of stacking" do
+      run(reaction_payload(from: contact.wa_id, target: "wamid.ours.1", emoji: "👍", id: "wamid.r1"))
+      run(reaction_payload(from: contact.wa_id, target: "wamid.ours.1", emoji: "😂", id: "wamid.r2"))
+
+      expect(target.reactions.count).to eq(1)
+      expect(target.reactions.sole.emoji).to eq("😂")
+    end
+
+    it "removes the reaction when the emoji key is omitted" do
+      MessageReaction.set!(message: target, actor: "contact", emoji: "👍")
+
+      run(reaction_payload(from: contact.wa_id, target: "wamid.ours.1"))
+
+      expect(target.reactions).to be_empty
+    end
+
+    it "leaves the agent's reaction alone when the customer clears theirs" do
+      agent = create(:user, workspace:)
+      MessageReaction.set!(message: target, actor: "contact", emoji: "👍")
+      MessageReaction.set!(message: target, actor: "agent", emoji: "🙏", user: agent)
+
+      run(reaction_payload(from: contact.wa_id, target: "wamid.ours.1"))
+
+      expect(target.reactions.pluck(:actor)).to eq([ "agent" ])
+    end
+
+    # Tenant/thread safety: a reaction quoting a message that belongs to a different
+    # contact must not decorate it, even inside the same workspace.
+    it "ignores a reaction from someone other than the target's contact" do
+      other = create(:contact, workspace:, wa_id: "6141000888")
+
+      run(reaction_payload(from: other.wa_id, target: "wamid.ours.1", emoji: "👍"))
+
+      expect(target.reactions).to be_empty
+    end
+
+    it "drops a reaction quoting a message we don't have, and still acks the event" do
+      event = WebhookEvent.ingest!(
+        dedupe_key: SecureRandom.hex,
+        payload: reaction_payload(from: contact.wa_id, target: "wamid.someone-elses", emoji: "👍")
+      )
+      described_class.perform_now(event.id)
+
+      expect(event.reload.processed_at).to be_present
+      expect(MessageReaction.count).to eq(0)
+    end
+
+    it "ignores a reaction pointed at another contact's message" do
+      other = create(:contact, workspace:, wa_id: "6141000111")
+      theirs = create(:message, workspace:, contact: other, wa_message_id: "wamid.theirs.1")
+
+      run(reaction_payload(from: contact.wa_id, target: "wamid.theirs.1", emoji: "👍"))
+
+      expect(theirs.reactions).to be_empty
+    end
+  end
+
   it "is idempotent — a re-delivered inbound is not stored twice" do
     payload = inbound_payload(from: "6141000999", body: "hey", id: "wamid.fixed")
     create(:contact, workspace:, wa_id: "6141000999")

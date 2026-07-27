@@ -1,7 +1,10 @@
 # Mock mode only: simulates what Meta's webhooks would do in live mode —
-# delivered → (70%) read → (35%) inbound reply, with realistic delays.
+# delivered → (70%) read → (35%) inbound reply, with realistic delays, plus the
+# customer-side reaction so it renders without a Meta account.
 class MockLifecycleJob < ApplicationJob
   queue_as :default
+
+  REACTIONS = %w[👍 ❤️ 😂 😮 🙏 🔥].freeze
 
   REPLIES = [
     "Great, tell me more!",
@@ -22,7 +25,10 @@ class MockLifecycleJob < ApplicationJob
       self.class.set(wait: rand(3..9).seconds).perform_later(message_id, :read) if rand < 0.7
     when :read
       advance(message, "read", :read_count)
+      self.class.set(wait: rand(2..6).seconds).perform_later(message_id, :reaction) if rand < 0.3
       self.class.set(wait: rand(3..10).seconds).perform_later(message_id, :reply) if rand < 0.35
+    when :reaction
+      simulate_reaction(message)
     when :reply
       simulate_reply(message)
     end
@@ -41,6 +47,17 @@ class MockLifecycleJob < ApplicationJob
 
   def bump(message, counter)
     Campaign.update_counters(message.campaign_id, counter => 1) if message.campaign_id
+  end
+
+  # The customer reacts to something we sent. Idempotent by construction:
+  # MessageReaction.set! replaces the one reaction that side is allowed to hold.
+  def simulate_reaction(message)
+    return if message.direction != "outbound"
+
+    MessageReaction.set!(
+      message:, actor: "contact", emoji: REACTIONS.sample,
+      wa_message_id: "wamid.mock.reaction.#{message.id}"
+    )
   end
 
   def simulate_reply(message)

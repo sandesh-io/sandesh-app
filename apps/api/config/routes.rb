@@ -62,6 +62,12 @@ Rails.application.routes.draw do
       end
       resources :notes, only: :create, controller: "conversation_notes"
     end
+    resources :messages, only: [] do
+      member do
+        post :reaction, action: :react
+        delete :reaction, action: :unreact
+      end
+    end
     resources :canned_replies, only: %i[index create update destroy]
     resources :segments, only: %i[index create update destroy]
   end

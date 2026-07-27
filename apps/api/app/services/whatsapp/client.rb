@@ -64,6 +64,27 @@ module Whatsapp
            messaging_product: "whatsapp", to: contact.wa_id, type: "text", text: { body: })
     end
 
+    # Emoji reaction on a message the customer sent us.
+    #
+    # Meta: the target must be under 30 days old, must exist in the thread, must not
+    # be deleted, and must not itself be a reaction — otherwise the send is accepted
+    # and then fails with a 131009 messages webhook. Reactions only ever get a `sent`
+    # status back; there is no delivered/read receipt for them.
+    #
+    # Removal: the docs specify the empty-emoji form for the equivalent On-Premises
+    # call and Meta's own samples use it here, but the Cloud API reference does not
+    # state it outright — so `remove_reaction` is best-effort and the local record is
+    # dropped either way (see V1::MessagesController#unreact).
+    def send_reaction(contact:, wa_message_id:, emoji:)
+      post("#{@credentials.phone_number_id}/messages",
+           messaging_product: "whatsapp", recipient_type: "individual", to: contact.wa_id,
+           type: "reaction", reaction: { message_id: wa_message_id, emoji: emoji.to_s })
+    end
+
+    def remove_reaction(contact:, wa_message_id:)
+      send_reaction(contact:, wa_message_id:, emoji: "")
+    end
+
     # Blue ticks: tell Meta the customer's message has been read by an agent.
     def mark_read(wa_message_id)
       post("#{@credentials.phone_number_id}/messages",

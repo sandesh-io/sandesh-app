@@ -2,6 +2,7 @@ class Message < ApplicationRecord
   belongs_to :workspace
   belongs_to :campaign, optional: true
   belongs_to :contact
+  has_many :reactions, class_name: "MessageReaction", dependent: :destroy
 
   DIRECTIONS = %w[outbound inbound].freeze
   STATUSES = %w[queued sent delivered read failed].freeze
@@ -34,6 +35,16 @@ class Message < ApplicationRecord
   # thread until the customer engages — the inbox is for active conversations.
   after_create :touch_conversation
 
+  # The one place a message is serialised for the inbox. Reactions ride along so
+  # the thread renders in a single round trip.
+  def inbox_json
+    {
+      id:, wa_message_id:, campaign_id:, contact_id:, direction:, body:,
+      status:, error_message:, automated:, created_at:,
+      reactions: reactions.map { |r| reaction_json(r) }
+    }
+  end
+
   # Receipts can arrive out of order — only ever move status forward.
   def advance_status!(new_status)
     return if new_status == status
@@ -48,6 +59,15 @@ class Message < ApplicationRecord
   end
 
   private
+
+  def reaction_json(reaction)
+    {
+      id: reaction.id, emoji: reaction.emoji, actor: reaction.actor,
+      user_id: reaction.user_id,
+      by: reaction.actor == "contact" ? contact.name : reaction.user&.name,
+      created_at: reaction.created_at
+    }
+  end
 
   def touch_conversation
     convo = workspace.conversations.find_by(contact_id:)
