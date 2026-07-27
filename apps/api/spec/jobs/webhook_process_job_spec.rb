@@ -3,9 +3,10 @@ require "rails_helper"
 RSpec.describe WebhookProcessJob do
   let(:workspace) { create(:workspace, phone_number_id: "PN123") }
 
-  def inbound_payload(from:, body:, id: "wamid.#{SecureRandom.hex(6)}", profile_name: nil, timestamp: nil)
+  def inbound_payload(from:, body:, id: "wamid.#{SecureRandom.hex(6)}", profile_name: nil, timestamp: nil, context: nil)
     message = { "from" => from, "id" => id, "type" => "text", "text" => { "body" => body } }
     message["timestamp"] = timestamp.to_i.to_s if timestamp
+    message["context"] = { "id" => context } if context
     {
       "entry" => [ {
         "changes" => [ {
@@ -422,5 +423,51 @@ RSpec.describe WebhookProcessJob do
     run(payload)
 
     expect(workspace.messages.inbound.where(wa_message_id: "wamid.fixed").count).to eq(1)
+  end
+
+  describe "campaign reply linkage" do
+    let(:contact) { create(:contact, workspace:, wa_id: "6141000999") }
+    let(:campaign) { create(:campaign, workspace:) }
+    let!(:sent) do
+      create(:message, workspace:, contact:, campaign:,
+             direction: "outbound", wa_message_id: "wamid.out.camp1")
+    end
+
+    def reply(id:, context: "wamid.out.camp1", from: "6141000999")
+      run(inbound_payload(from:, body: "yes please", id:, context:))
+    end
+
+    it "stores the quoted wamid and bumps replied_count when an inbound quotes a campaign message" do
+      expect { reply(id: "wamid.reply.1") }
+        .to change { campaign.reload.replied_count }.by(1)
+
+      expect(workspace.messages.inbound.find_by(wa_message_id: "wamid.reply.1").context_wa_message_id)
+        .to eq("wamid.out.camp1")
+    end
+
+    it "counts a repeat reply to the same message only once" do
+      reply(id: "wamid.reply.1")
+      expect { reply(id: "wamid.reply.2") }
+        .not_to change { campaign.reload.replied_count }
+    end
+
+    it "does not double-count when the same inbound is re-delivered" do
+      reply(id: "wamid.reply.1")
+      expect { reply(id: "wamid.reply.1") }
+        .not_to change { campaign.reload.replied_count }
+    end
+
+    it "ignores a reply that quotes a non-campaign message" do
+      create(:message, workspace:, contact:, campaign: nil,
+             direction: "outbound", wa_message_id: "wamid.out.plain")
+
+      expect { reply(id: "wamid.reply.1", context: "wamid.out.plain") }
+        .not_to change { campaign.reload.replied_count }
+    end
+
+    it "ignores a reply quoting an unknown wamid" do
+      expect { reply(id: "wamid.reply.1", context: "wamid.nonexistent") }
+        .not_to change { campaign.reload.replied_count }
+    end
   end
 end

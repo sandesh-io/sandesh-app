@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_07_24_120000) do
+ActiveRecord::Schema[8.1].define(version: 2026_07_27_120000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -321,6 +321,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_24_120000) do
     t.text "body", null: false
     t.bigint "campaign_id"
     t.bigint "contact_id", null: false
+    t.string "context_wa_message_id"
     t.datetime "created_at", null: false
     t.string "direction", null: false
     t.text "error_message"
@@ -333,6 +334,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_24_120000) do
     t.index ["campaign_id"], name: "index_messages_on_campaign_id"
     t.index ["contact_id", "created_at"], name: "index_messages_on_contact_id_and_created_at"
     t.index ["contact_id"], name: "index_messages_on_contact_id"
+    t.index ["context_wa_message_id"], name: "index_messages_on_context_wa_message_id", where: "(context_wa_message_id IS NOT NULL)"
     t.index ["wa_message_id"], name: "index_messages_on_wa_message_id", unique: true, where: "(wa_message_id IS NOT NULL)"
     t.index ["workspace_id"], name: "index_messages_on_workspace_id"
     t.check_constraint "direction::text = ANY (ARRAY['outbound'::character varying::text, 'inbound'::character varying::text])", name: "messages_direction_check"

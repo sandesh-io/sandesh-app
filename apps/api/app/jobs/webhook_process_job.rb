@@ -131,6 +131,11 @@ class WebhookProcessJob < ApplicationJob
 
       body = inbound_body(im)
 
+      # A reply quotes the message it answers: Meta puts that message's wamid in
+      # context.id. Stored so an inbound reply can be linked to the campaign message
+      # it responded to (replied_count) and later render the quoted bubble.
+      context_id = im.dig("context", "id").to_s.presence
+
       # Idempotent: Meta retries webhooks and jobs retry — the unique wa_message_id index
       # would otherwise raise on a duplicate and wedge the retry loop.
       message = workspace.messages.find_or_create_by!(wa_message_id: im["id"]) do |m|
@@ -138,6 +143,7 @@ class WebhookProcessJob < ApplicationJob
         m.direction = "inbound"
         m.body = body
         m.status = "delivered"
+        m.context_wa_message_id = context_id
       end
 
       # Opt-out runs OUTSIDE the new-record guard: if a previous attempt stored the
@@ -152,8 +158,25 @@ class WebhookProcessJob < ApplicationJob
       touch_window(contact, inbound_timestamp(im) || message.created_at)
       next unless message.previously_new_record? # already processed this exact inbound
 
+      link_campaign_reply(workspace, message) if context_id
       AutoReplyJob.perform_later(message.id) if workspace.auto_reply_enabled?
     end
+  end
+
+  # An inbound reply that quotes a campaign message counts once toward that campaign's
+  # replied_count. Guarded so a chatty customer sending several replies to the same
+  # message can't inflate the funnel past the recipient count — only the first inbound
+  # referencing a given quoted message bumps.
+  def link_campaign_reply(workspace, inbound)
+    quoted = workspace.messages.outbound.find_by(wa_message_id: inbound.context_wa_message_id)
+    return if quoted&.campaign_id.nil?
+
+    already_replied = workspace.messages.inbound
+      .where(context_wa_message_id: inbound.context_wa_message_id)
+      .where.not(id: inbound.id).exists?
+    return if already_replied
+
+    Campaign.update_counters(quoted.campaign_id, replied_count: 1)
   end
 
   # The customer reacted to (or un-reacted from) one of our messages. Meta omits the
