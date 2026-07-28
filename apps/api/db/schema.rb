@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_07_22_120002) do
+ActiveRecord::Schema[8.1].define(version: 2026_07_27_120000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -35,7 +35,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_22_120002) do
     t.datetime "updated_at", null: false
     t.index ["email"], name: "index_admin_users_on_email", unique: true
     t.check_constraint "email::text = lower(email::text)", name: "admin_users_email_lower_check"
-    t.check_constraint "role::text = ANY (ARRAY['super_admin'::character varying::text, 'staff'::character varying::text])", name: "admin_users_role_check"
+    t.check_constraint "role::text = ANY (ARRAY['super_admin'::character varying, 'staff'::character varying]::text[])", name: "admin_users_role_check"
   end
 
   create_table "campaigns", force: :cascade do |t|
@@ -270,6 +270,24 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_22_120002) do
     t.check_constraint "price_micros >= 0", name: "message_rates_price_check"
   end
 
+  create_table "message_reactions", force: :cascade do |t|
+    t.string "actor", null: false
+    t.datetime "created_at", null: false
+    t.string "emoji", null: false
+    t.bigint "message_id", null: false
+    t.datetime "updated_at", null: false
+    t.bigint "user_id"
+    t.string "wa_message_id"
+    t.bigint "workspace_id", null: false
+    t.index ["message_id", "actor"], name: "index_message_reactions_one_per_actor", unique: true
+    t.index ["message_id"], name: "index_message_reactions_on_message_id"
+    t.index ["user_id"], name: "index_message_reactions_on_user_id"
+    t.index ["wa_message_id"], name: "index_message_reactions_on_wa_message_id", unique: true, where: "(wa_message_id IS NOT NULL)"
+    t.index ["workspace_id"], name: "index_message_reactions_on_workspace_id"
+    t.check_constraint "(actor::text = 'agent'::text) = (user_id IS NOT NULL)", name: "message_reactions_actor_user_check"
+    t.check_constraint "actor::text = ANY (ARRAY['agent'::character varying, 'contact'::character varying]::text[])", name: "message_reactions_actor_check"
+  end
+
   create_table "message_templates", force: :cascade do |t|
     t.datetime "blocked_at"
     t.string "blocked_reason"
@@ -303,6 +321,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_22_120002) do
     t.text "body", null: false
     t.bigint "campaign_id"
     t.bigint "contact_id", null: false
+    t.string "context_wa_message_id"
     t.datetime "created_at", null: false
     t.string "direction", null: false
     t.text "error_message"
@@ -315,6 +334,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_22_120002) do
     t.index ["campaign_id"], name: "index_messages_on_campaign_id"
     t.index ["contact_id", "created_at"], name: "index_messages_on_contact_id_and_created_at"
     t.index ["contact_id"], name: "index_messages_on_contact_id"
+    t.index ["context_wa_message_id"], name: "index_messages_on_context_wa_message_id", where: "(context_wa_message_id IS NOT NULL)"
     t.index ["wa_message_id"], name: "index_messages_on_wa_message_id", unique: true, where: "(wa_message_id IS NOT NULL)"
     t.index ["workspace_id"], name: "index_messages_on_workspace_id"
     t.check_constraint "direction::text = ANY (ARRAY['outbound'::character varying::text, 'inbound'::character varying::text])", name: "messages_direction_check"
@@ -412,6 +432,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_22_120002) do
   add_foreign_key "conversations", "workspaces"
   add_foreign_key "invitations", "users", column: "invited_by_id", on_delete: :nullify
   add_foreign_key "invitations", "workspaces"
+  add_foreign_key "message_reactions", "messages"
+  add_foreign_key "message_reactions", "users"
+  add_foreign_key "message_reactions", "workspaces"
   add_foreign_key "message_templates", "workspaces"
   add_foreign_key "messages", "campaigns"
   add_foreign_key "messages", "contacts"

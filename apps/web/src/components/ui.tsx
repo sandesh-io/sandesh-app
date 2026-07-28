@@ -254,6 +254,9 @@ export function IconButton({
 }: ButtonHTMLAttributes<HTMLButtonElement> & { label: string }) {
   return (
     <button
+      // Icon buttons are actions, never a form's default submit — without this an
+      // IconButton inside a form steals Enter from the field the user is typing in.
+      type="button"
       aria-label={label}
       title={label}
       className={`springy inline-flex size-9 items-center justify-center rounded-full text-ink-muted hover:bg-hovered hover:text-ink disabled:opacity-40 disabled:cursor-not-allowed ${className}`}

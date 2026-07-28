@@ -42,4 +42,23 @@ RSpec.describe MockLifecycleJob do
       expect(contact.reload.opt_in_status).to eq("opted_in") # "Thank you!" is not an opt-out
     end
   end
+
+  # Without a Meta account this stage is the only way a customer reaction is
+  # reachable at all. It must stay idempotent like every other stage.
+  describe ":reaction stage" do
+    it "adds one customer reaction and replaces it on a retry" do
+      stub_const("MockLifecycleJob::REACTIONS", [ "👍" ])
+      2.times { described_class.perform_now(message.id, :reaction) }
+
+      expect(message.reactions.sole).to have_attributes(actor: "contact", emoji: "👍")
+    end
+
+    it "never reacts to a message the customer sent us" do
+      inbound = create(:message, workspace:, contact:, direction: "inbound", status: "delivered", body: "hi")
+
+      described_class.perform_now(inbound.id, :reaction)
+
+      expect(inbound.reactions).to be_empty
+    end
+  end
 end

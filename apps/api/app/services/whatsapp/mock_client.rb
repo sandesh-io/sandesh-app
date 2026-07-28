@@ -9,6 +9,8 @@ module Whatsapp
 
     def send_template(contact:, template:, values:) = fake_success
     def send_text(contact:, body:) = fake_success
+    def send_reaction(contact:, wa_message_id:, emoji:) = fake_success
+    def remove_reaction(contact:, wa_message_id:) = fake_success
     def mark_read(wa_message_id) = fake_success
 
     private

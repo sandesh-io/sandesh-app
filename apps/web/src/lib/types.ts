@@ -128,6 +128,17 @@ export interface CampaignEstimate {
 
 export type MessageStatus = "queued" | "sent" | "delivered" | "read" | "failed";
 
+export type MessageActor = "agent" | "contact";
+
+export interface MessageReaction {
+  id: number;
+  emoji: string;
+  actor: MessageActor;
+  user_id: number | null;
+  by: string | null;
+  created_at: string;
+}
+
 export interface Message {
   id: number;
   wa_message_id: string | null;
@@ -139,6 +150,7 @@ export interface Message {
   error_message: string | null;
   automated: boolean;
   created_at: string;
+  reactions: MessageReaction[];
 }
 
 export interface AutoReplyRule {
