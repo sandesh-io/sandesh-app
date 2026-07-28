@@ -95,7 +95,6 @@ function InboxContent() {
   const [selected, setSelected] = useState<number | null>(null);
   const startingRef = useRef(false); // one start-conversation request per deep link, not one per poll
   const [thread, setThread] = useState<Thread | null>(null);
-  const [tab, setTab] = useState<"details" | "notes">("details");
 
   const [templates, setTemplates] = useState<Template[]>([]);
   const [canned, setCanned] = useState<CannedReply[]>([]);
@@ -183,10 +182,11 @@ function InboxContent() {
         <p className="mt-1 text-sm text-ink-secondary">Your team&apos;s shared WhatsApp conversations — assign, resolve, and reply with AI help.</p>
       </div>
 
-      {/* lg (1024–1279): 2 cols — list + chat, context full-width below. xl+: 3 cols with a
-          real 420px floor on the chat so it never squeezes; rails use minmax(0,…) so the
-          grid can never overflow the container horizontally. */}
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,295px)_minmax(0,1fr)] xl:grid-cols-[minmax(0,320px)_minmax(420px,1fr)_minmax(0,295px)]">
+      {/* Two columns at every breakpoint: contact list (fixed) + chat (fills the rest,
+          spanning what used to be the chat AND the context rail). Contact details + notes
+          now live behind the ⋯ menu in the chat header as an overspanning panel.
+          Rails use minmax(0,…) so the grid can never overflow horizontally. */}
+      <div className="grid gap-4 lg:grid-cols-[minmax(0,295px)_minmax(0,1fr)] xl:grid-cols-[minmax(0,320px)_minmax(420px,1fr)]">
         {/* ── LEFT: list + filters — uniform gap-2 rhythm: search → 2×2 filter chips →
                hairline → scrollable list (flex-1). No fixed heights, no horizontal scroll. */}
         <Card className="flex max-h-[76vh] flex-col gap-2 p-3">
@@ -259,16 +259,6 @@ function InboxContent() {
         ) : (
           <ChatPane thread={thread} templates={templates} canned={canned} me={me} onAction={convoAction} onSent={() => { loadThread(); loadList(); }} toast={toast} />
         )}
-
-        {/* ── RIGHT: context ── */}
-        {thread && (
-          <Card className="max-h-[76vh] overflow-y-auto lg:col-span-2 xl:col-span-1">
-            <div className="mb-3">
-              <SegmentedTabs options={[{ value: "details", label: "Details" }, { value: "notes", label: `Notes` }]} value={tab} onChange={setTab} ariaLabel="Context" />
-            </div>
-            {tab === "details" ? <ContextPanel c={thread.contact} /> : <NotesPanel notes={thread.notes} conversationId={thread.conversation.id} onAdded={loadThread} />}
-          </Card>
-        )}
       </div>
     </div>
   );
@@ -282,11 +272,14 @@ function ChatPane({ thread, templates, canned, me, onAction, onSent, toast }: {
 }) {
   const { contact, conversation, messages } = thread;
   const wl = windowLabel(contact.last_inbound_at);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [detailsTab, setDetailsTab] = useState<"details" | "notes">("details");
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [cannedOpen, setCannedOpen] = useState(false);
   const [suggesting, setSuggesting] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
+  const draftRef = useRef<HTMLTextAreaElement>(null);
 
   // template composer (window closed)
   const approved = useMemo(() => templates.filter((t) => t.status === "approved"), [templates]);
@@ -307,7 +300,34 @@ function ChatPane({ thread, templates, canned, me, onAction, onSent, toast }: {
   function insertCanned(c: CannedReply) {
     setDraft(c.body.replace("{{name}}", contact.name.split(" ")[0]));
     setCannedOpen(false);
+    draftRef.current?.focus();
   }
+
+  // Chat-app convention: Enter sends, Shift+Enter (or Ctrl/Cmd+Enter) breaks the
+  // line. The composer is a textarea, so nothing submits the form implicitly —
+  // this handler is the only way a keypress can send.
+  function onDraftKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
+    if (e.key !== "Enter" || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
+    // IME composition (Nepali/Devanagari, Chinese, Japanese…): Enter is confirming
+    // a candidate word, not sending. Sending here would truncate what they typed.
+    if (e.nativeEvent.isComposing) return;
+    e.preventDefault();
+    // While the saved-reply popup is up, Enter picks the top match instead —
+    // "/price" is a shortcut being typed, not a message anyone means to send.
+    if (cannedOpen && cannedMatches.length > 0) {
+      insertCanned(cannedMatches[0]);
+      return;
+    }
+    sendReply();
+  }
+
+  // Grow with the text, up to ~5 lines, then scroll inside the box.
+  useEffect(() => {
+    const el = draftRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 132)}px`;
+  }, [draft]);
 
   async function sendReply() {
     if (!draft.trim()) return;
@@ -373,14 +393,17 @@ function ChatPane({ thread, templates, canned, me, onAction, onSent, toast }: {
   const assignedToMe = conversation.assigned_user?.id === me?.id;
 
   return (
-    <Card className="flex max-h-[76vh] flex-col p-0">
+    <Card className="relative flex max-h-[76vh] flex-col p-0">
       {/* 1 · header — identity stacked left, only the ⋯ overflow menu top-right */}
       <div className="flex items-start justify-between gap-3 px-4 pb-2 pt-3">
         <div className="min-w-0 flex-1">
           <p className="truncate font-semibold text-ink">{contact.name}</p>
           <p className="tabular mt-0.5 font-mono text-[11px] leading-none text-ink-muted">+{contact.wa_id}</p>
         </div>
-        <StatusMenu onSelect={(s, body) => onAction("status", { status: s, ...body })} />
+        <StatusMenu
+          onSelect={(s, body) => onAction("status", { status: s, ...body })}
+          onDetails={() => { setDetailsTab("details"); setDetailsOpen(true); }}
+        />
       </div>
 
       {/* 2 · action bar — three equal cells: assign · resolve · window status.
@@ -435,23 +458,24 @@ function ChatPane({ thread, templates, canned, me, onAction, onSent, toast }: {
               ))}
             </div>
           )}
-          <div className="flex items-center gap-2">
-            <TextInput
+          <div className="flex items-end gap-2">
+            <textarea
+              ref={draftRef}
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={onDraftKeyDown}
+              rows={1}
               placeholder={wl.open ? "Type a reply, or / for saved replies…" : "Free-form replies paused — window closed"}
               aria-label="Reply"
               disabled={!wl.open}
-              className="min-w-0 flex-1 disabled:cursor-not-allowed disabled:bg-subtle disabled:opacity-60"
+              className="min-h-[44px] w-full min-w-0 flex-1 resize-none rounded-2xl border-2 border-line-strong bg-card px-4 py-[10px] text-sm leading-relaxed text-ink placeholder:text-ink-muted focus:border-accent focus:outline-none disabled:cursor-not-allowed disabled:bg-subtle disabled:opacity-60 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
             />
-            <IconButton label="Suggest a reply with AI" onClick={suggest} disabled={suggesting || !wl.open} className="shrink-0 bg-accent-soft text-accent-strong hover:bg-accent hover:text-white">
+            <IconButton type="button" label="Suggest a reply with AI" onClick={suggest} disabled={suggesting || !wl.open} className="shrink-0 bg-accent-soft text-accent-strong hover:bg-accent hover:text-white">
               {suggesting ? <span className="inline-block size-4 animate-spin rounded-full border-2 border-current border-t-transparent" /> : "✦"}
             </IconButton>
             <Button type="submit" variant="primary" loading={sending} disabled={!draft.trim() || !wl.open} className="shrink-0">Send</Button>
           </div>
-          {wl.open ? (
-            <p className="mt-1 px-1 text-[11px] text-ink-muted">✦ AI drafts a reply from your business profile · / inserts a saved reply</p>
-          ) : (
+          {!wl.open && (
             <p className="readout mt-1.5 px-1 text-warning">Window closed — re-engage with an approved template below</p>
           )}
         </form>
@@ -476,6 +500,33 @@ function ChatPane({ thread, templates, canned, me, onAction, onSent, toast }: {
         </form>
       </div>
 
+      {/* Contact details + notes — opened from the ⋯ menu as a floating rounded panel
+          anchored to the chat's top-right. It spills past the card edge (Card has no
+          overflow clip) rather than covering the chat, doesn't dim/blur anything, and a
+          transparent full-screen catcher closes it on any click outside its own area. */}
+      {detailsOpen && (
+        <>
+          <div className="fixed inset-0 z-20" onClick={() => setDetailsOpen(false)} aria-hidden />
+          <div
+            role="dialog"
+            aria-label="Contact details"
+            style={{ animation: "drawer-in 220ms cubic-bezier(0.34, 1.56, 0.64, 1) both" }}
+            className="absolute right-3 top-14 z-30 flex max-h-[80vh] w-80 max-w-[calc(100%-1.5rem)] flex-col overflow-y-auto rounded-3xl border border-line bg-card p-6 shadow-candy-lg"
+          >
+            <div className="mb-3">
+              <SegmentedTabs
+                options={[{ value: "details", label: "Details" }, { value: "notes", label: "Notes" }]}
+                value={detailsTab}
+                onChange={setDetailsTab}
+                ariaLabel="Context"
+              />
+            </div>
+            {detailsTab === "details"
+              ? <ContextPanel c={contact} />
+              : <NotesPanel notes={thread.notes} conversationId={conversation.id} onAdded={onSent} />}
+          </div>
+        </>
+      )}
     </Card>
   );
 }
@@ -599,16 +650,31 @@ function MessageTools({ pickerOpen, setPickerOpen, ownReaction, onReact, onUnrea
   );
 }
 
-// Overflow status actions only — Resolve/Reopen live in the ChatPane action bar.
-function StatusMenu({ onSelect }: { onSelect: (s: ConversationStatus, body?: object) => void }) {
+// Overflow menu — Details/Notes panel + status actions. Resolve/Reopen live in the
+// ChatPane action bar.
+function StatusMenu({ onSelect, onDetails }: { onSelect: (s: ConversationStatus, body?: object) => void; onDetails: () => void }) {
   const [open, setOpen] = useState(false);
   return (
     <div className="relative flex shrink-0 items-center">
-      <IconButton label="More status options" onClick={() => setOpen((o) => !o)}>⋯</IconButton>
+      <IconButton label="More options" onClick={() => setOpen((o) => !o)}>
+        {/* Proper, bold horizontal three-dots (kebab) — filled discs read heavier than the ⋯ glyph. */}
+        <svg aria-hidden viewBox="0 0 20 20" className="size-5" fill="currentColor">
+          <circle cx="4" cy="10" r="1.9" />
+          <circle cx="10" cy="10" r="1.9" />
+          <circle cx="16" cy="10" r="1.9" />
+        </svg>
+      </IconButton>
       {open && (
         <>
           <div className="fixed inset-0 z-10" onClick={() => setOpen(false)} aria-hidden />
           <div className="absolute right-0 top-full z-20 mt-1 w-44 overflow-hidden rounded-2xl border border-line bg-card shadow-candy-lg">
+            <button
+              onClick={() => { onDetails(); setOpen(false); }}
+              className="block w-full px-3 py-2 text-left text-sm font-medium text-ink hover:bg-subtle"
+            >
+              Details
+            </button>
+            <div className="border-t border-line" aria-hidden />
             {[
               ["Mark pending", () => onSelect("pending")],
               ["Snooze 1 hour", () => onSelect("snoozed", { snooze_until: new Date(Date.now() + 3600e3).toISOString() })],

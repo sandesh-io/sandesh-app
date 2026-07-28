@@ -34,6 +34,8 @@ Automations/broadcasts drive **signup**; the shared inbox drives **retention** �
 - The real Cloud API feature: `POST /messages` with `type: "reaction"`, inbound arrives as `messages[].type == "reaction"` (a removal omits `emoji` entirely). One reaction per side per message — `message_reactions (message_id, actor)` is unique, business = one reactor no matter which agent tapped. Meta only accepts reactions to messages **the customer sent**, target must be < 30 days old (else 131009), and reactions only ever get a `sent` receipt. A reaction gets no bubble and no auto-reply, but it does move the 24h window.
 - **Message deletion is deliberately absent.** The Cloud API has **no unsend endpoint and no "customer deleted a message" webhook**, so neither half of WhatsApp's delete-for-everyone can be honoured: we can't recall our own message, and Meta never tells us when the customer deletes theirs. A Sandesh-only tombstone would misrepresent both — build it if and when Meta ships the webhook.
 
+**Composer keys:** Enter sends, Shift/Ctrl/Cmd + Enter breaks the line, Enter picks the top match while the `/` saved-reply popup is open. Enter during IME composition (Devanagari, CJK) is left alone — it's confirming a candidate word, not sending.
+
 **Frontend (`apps/web`):** full **3-pane inbox** —
 - **Left**: search + `SegmentedTabs` filters with counts + conversation list (avatar, unread badge, status chip, assignee, snippet).
 - **Center**: header with **live 24h window countdown**, assign-to-me, resolve + status menu (pending/snooze 1h/tomorrow); message thread (AUTO badge for bot replies); composer with **`/` canned-reply popup**, **✦ AI copilot** (drafts into the box), read receipts. Window closed → inline **template picker** with variable fill + preview.
