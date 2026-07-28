@@ -3,7 +3,7 @@ module V1
   # endpoints are public (the invitee has no account yet — the token is the auth).
   class InvitationsController < ApplicationController
     skip_before_action :authenticate!, only: %i[preview accept]
-    before_action :require_owner!, only: %i[index create destroy]
+    before_action :require_owner!, only: %i[index create destroy resend]
 
     # GET /v1/invitations — pending invites for this workspace
     def index
@@ -24,7 +24,21 @@ module V1
       end
 
       invite = current_workspace.invitations.create!(email:, role:, invited_by: current_user)
+      invite.deliver_email!
       render json: serialize(invite), status: :created
+    end
+
+    # POST /v1/invitations/:id/resend — email the same link again
+    def resend
+      invite = current_workspace.invitations.pending.find(params[:id])
+      unless invite.resendable?
+        message = invite.expired? ? "This invite has expired — revoke it and send a new one." :
+                                    "Just sent that one. Try again in a minute."
+        return render json: { error: message }, status: :unprocessable_entity
+      end
+
+      invite.deliver_email!
+      render json: serialize(invite)
     end
 
     # DELETE /v1/invitations/:id — revoke a pending invite
@@ -81,6 +95,7 @@ module V1
         token: invite.token,
         invited_by: invite.invited_by&.name,
         expires_at: invite.expires_at,
+        last_emailed_at: invite.last_emailed_at,
         created_at: invite.created_at
       }
     end

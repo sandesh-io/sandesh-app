@@ -46,6 +46,26 @@ same three credentials into **Settings → WhatsApp** for one workspace only.
 > **Demo mode** on in Settings — it pins the workspace to the simulator even
 > when `.env` is filled.
 
+### Email (team invitations)
+
+Separate from WhatsApp, and required before real users can be invited —
+invitation links are emailed. Any SMTP provider works (Resend, Postmark,
+SendGrid, SES):
+
+```
+SMTP_ADDRESS=<smtp host>
+SMTP_PORT=587
+SMTP_USERNAME=<username / api key id>
+SMTP_PASSWORD=<password / api key>
+MAIL_FROM=Sandesh <no-reply@yourdomain>
+WEB_ORIGIN=https://app.yourdomain      # invite links point here
+```
+
+Delivery goes live once address + username + password all resolve. Until then
+development writes each message to `apps/api/tmp/mails/` instead of sending, so
+you can read exactly what a teammate would get. `MAIL_FROM` must be a verified
+sender at your provider or mail silently lands in spam.
+
 ## 3. Verify the connection
 
 Settings → WhatsApp → **Test connection**. Success shows your verified name,

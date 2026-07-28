@@ -5,6 +5,7 @@ class Invitation < ApplicationRecord
   ROLES = %w[owner member].freeze
   STATUSES = %w[pending accepted revoked].freeze
   TTL = 7.days
+  RESEND_COOLDOWN = 1.minute
 
   normalizes :email, with: ->(e) { e.to_s.strip.downcase }
 
@@ -18,6 +19,23 @@ class Invitation < ApplicationRecord
 
   def active? = status == "pending" && !expired?
   def expired? = expires_at.present? && expires_at.past?
+  def resendable? = active? && (last_emailed_at.nil? || last_emailed_at < RESEND_COOLDOWN.ago)
+
+  # Enqueue the invite email and record that we tried. Delivery is async (GoodJob),
+  # so a bad mail server never fails the request that created the invite — the owner
+  # can still share the link by hand.
+  def deliver_email!
+    return false unless active?
+
+    InvitationMailer.invite(self).deliver_later
+    update!(last_emailed_at: Time.current)
+    true
+  rescue StandardError => e
+    # Enqueue failed (mailer misconfigured, queue down). The invite itself is valid
+    # and the owner can copy the link — don't fail their request over email.
+    Rails.logger.error("[invitation #{id}] could not enqueue invite email: #{e.class}: #{e.message}")
+    false
+  end
 
   def accept!(name:, password:)
     transaction do
