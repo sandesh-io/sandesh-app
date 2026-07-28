@@ -246,6 +246,8 @@ export interface PendingInvite {
   token: string;
   invited_by: string | null;
   expires_at: string;
+  /** When the invite email was last handed to the mailer. Null = never emailed. */
+  last_emailed_at: string | null;
   created_at: string;
 }
 

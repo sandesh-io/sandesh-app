@@ -43,6 +43,14 @@ function formatDate(iso: string): string {
   return new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
 }
 
+function formatSince(iso: string): string {
+  const mins = Math.round((Date.now() - new Date(iso).getTime()) / 60000);
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins}m ago`;
+  if (mins < 1440) return `${Math.round(mins / 60)}h ago`;
+  return formatDate(iso);
+}
+
 /* ─── page shell ────────────────────────────────────────────────────────── */
 
 export default function SettingsPage() {
@@ -835,7 +843,7 @@ function TeamSection({ role }: { role: Account["role"] }) {
 
       {isOwner && (
         <Card>
-          <SectionHeading title="Pending invitations" description="Share the invite link with your teammate — they set their own name and password to join. Links expire after 7 days." />
+          <SectionHeading title="Pending invitations" description="We email the invite link when you create it — resend it or copy the link yourself if it doesn't land. Links expire after 7 days." />
           {invites.length === 0 ? (
             <p className="rounded-2xl border border-dashed border-line-strong bg-subtle/60 px-4 py-6 text-center text-sm text-ink-muted">
               No pending invitations. Use <span className="font-semibold text-ink">Invite member</span> to add someone.
@@ -847,6 +855,7 @@ function TeamSection({ role }: { role: Account["role"] }) {
                   key={inv.id}
                   invite={inv}
                   onRevoke={() => setInvites((xs) => xs.filter((x) => x.id !== inv.id))}
+                  onResent={(updated) => setInvites((xs) => xs.map((x) => (x.id === updated.id ? updated : x)))}
                 />
               ))}
             </ul>
@@ -881,9 +890,31 @@ function TeamSection({ role }: { role: Account["role"] }) {
   );
 }
 
-function InviteRow({ invite, onRevoke }: { invite: PendingInvite; onRevoke: () => void }) {
+function InviteRow({
+  invite,
+  onRevoke,
+  onResent,
+}: {
+  invite: PendingInvite;
+  onRevoke: () => void;
+  onResent: (invite: PendingInvite) => void;
+}) {
   const toast = useToast();
   const [busy, setBusy] = useState(false);
+  const [resending, setResending] = useState(false);
+
+  async function resend() {
+    setResending(true);
+    try {
+      const updated = await api<PendingInvite>(`/v1/invitations/${invite.id}/resend`, { method: "POST" });
+      toast.show("success", `Invite re-sent to ${invite.email}.`);
+      onResent(updated);
+    } catch (e) {
+      toast.show("error", e instanceof Error ? e.message : "Couldn't resend the invite.");
+    } finally {
+      setResending(false);
+    }
+  }
 
   function copyLink() {
     const url = `${window.location.origin}/join/${invite.token}`;
@@ -916,10 +947,16 @@ function InviteRow({ invite, onRevoke }: { invite: PendingInvite; onRevoke: () =
         <p className="truncate font-semibold text-ink">{invite.email}</p>
         <p className="text-xs text-ink-muted">
           <Badge variant={invite.role === "owner" ? "accent" : "default"}>{invite.role}</Badge>{" "}
-          <span className="ml-1">expires {formatDate(invite.expires_at)}</span>
+          <span className="ml-1">
+            {invite.last_emailed_at ? `emailed ${formatSince(invite.last_emailed_at)}` : "not emailed yet"} · expires{" "}
+            {formatDate(invite.expires_at)}
+          </span>
         </p>
       </div>
       <div className="flex shrink-0 items-center gap-2">
+        <Button variant="secondary" onClick={resend} loading={resending} disabled={busy}>
+          Resend email
+        </Button>
         <Button variant="secondary" onClick={copyLink}>
           Copy link
         </Button>
@@ -960,7 +997,9 @@ function InviteModal({ open, onClose, onCreated }: { open: boolean; onClose: () 
         method: "POST",
         body: JSON.stringify({ email: email.trim(), role }),
       });
-      toast.show("success", "Invitation created — copy the link to share.");
+      // The invite is valid either way — if the mail never got queued, say so instead of lying.
+      if (inv.last_emailed_at) toast.show("success", `Invite emailed to ${inv.email}.`);
+      else toast.show("error", "Invite created, but the email couldn't be sent — copy the link to share it.");
       onCreated(inv);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Couldn't create invitation.");
@@ -970,7 +1009,7 @@ function InviteModal({ open, onClose, onCreated }: { open: boolean; onClose: () 
   }
 
   return (
-    <Modal open={open} onClose={onClose} title="Invite a teammate" description="They'll get a link to set their own password and join this workspace.">
+    <Modal open={open} onClose={onClose} title="Invite a teammate" description="We'll email them a link to set their own password and join this workspace.">
       <form onSubmit={submit} className="space-y-4">
         <Field label="Email">
           <TextInput type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="teammate@business.com" autoFocus autoComplete="off" />
