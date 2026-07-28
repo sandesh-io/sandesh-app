@@ -79,7 +79,11 @@ jobs:
           ruby-version-file: apps/api/.ruby-version
           bundler-cache: true
           working-directory: apps/api
-      - run: bin/rails db:prepare
+      # NOT db:prepare: that seeds a freshly created database, and db/seeds.rb
+      # inserts a demo workspace, user and templates that break every spec
+      # asserting on a full cross-tenant list. db:test:prepare loads schema.rb
+      # and nothing else.
+      - run: bin/rails db:test:prepare
       # Pending migrations 500 EVERY request in this app, so a migration that
       # never made it into schema.rb has to fail here, not in production.
       - run: bin/rails db:abort_if_pending_migrations
