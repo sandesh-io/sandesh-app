@@ -1,0 +1,156 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# One run per branch. New push to a PR cancels the in-flight run; pushes to main
+# always run to completion so every commit on main has a real verdict.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  api-lint:
+    name: API · rubocop
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/api
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version-file: apps/api/.ruby-version
+          bundler-cache: true
+          working-directory: apps/api
+      - run: bin/rubocop --parallel --format github
+
+  api-security:
+    name: API · brakeman + gem audit
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/api
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version-file: apps/api/.ruby-version
+          bundler-cache: true
+          working-directory: apps/api
+      # NOT bin/brakeman: that binstub forces --ensure-latest, which fails the
+      # build the day a new brakeman is published. Dependabot bumps the gem.
+      - run: bundle exec brakeman --quiet --no-pager --exit-on-warn --exit-on-error
+      - run: bin/bundler-audit check --update
+
+  api-test:
+    name: API · rspec
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/api
+    services:
+      postgres:
+        # Match the production major. Schema dumps and CHECK-constraint
+        # formatting differ across majors — don't drift from prod here.
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      RAILS_ENV: test
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/sandesh_test
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version-file: apps/api/.ruby-version
+          bundler-cache: true
+          working-directory: apps/api
+      # NOT db:prepare: that seeds a freshly created database, and db/seeds.rb
+      # inserts a demo workspace, user and templates that break every spec
+      # asserting on a full cross-tenant list. db:test:prepare loads schema.rb
+      # and nothing else.
+      - run: bin/rails db:test:prepare
+      # Pending migrations 500 EVERY request in this app, so a migration that
+      # never made it into schema.rb has to fail here, not in production.
+      - run: bin/rails db:abort_if_pending_migrations
+      - run: bin/rspec
+
+  api-migrations:
+    name: API · migrations from scratch
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/api
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      RAILS_ENV: test
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/sandesh_migrate
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version-file: apps/api/.ruby-version
+          bundler-cache: true
+          working-directory: apps/api
+      # schema.rb load is what specs use; this proves the migration files
+      # themselves still replay on an empty database (prod deploy path).
+      - run: bin/rails db:create db:migrate
+
+  web:
+    name: Web · typecheck + build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+
+  ci:
+    name: CI
+    if: always()
+    needs: [api-lint, api-security, api-test, api-migrations, web]
+    runs-on: ubuntu-latest
+    steps:
+      # Single required status check for branch protection: stays green only if
+      # every job above succeeded (a skipped or cancelled job fails it too).
+      - name: Verify all jobs passed
+        run: |
+          results='${{ join(needs.*.result, ' ') }}'
+          echo "job results: $results"
+          for r in $results; do
+            [ "$r" = "success" ] || { echo "::error::a required job did not pass"; exit 1; }
+          done

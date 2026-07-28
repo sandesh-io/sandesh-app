@@ -34,6 +34,16 @@ FactoryBot.define do
     action { "workspace.update" }
   end
 
+  factory :invitation do
+    workspace
+    sequence(:email) { |n| "invitee#{n}@example.com" }
+    role { "member" }
+
+    trait :expired do
+      expires_at { 1.day.ago }
+    end
+  end
+
   factory :contact do
     workspace
     name { Faker::Name.name }

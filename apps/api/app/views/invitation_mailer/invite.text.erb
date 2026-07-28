@@ -1,0 +1,17 @@
+Join <%= @workspace.name %> on Sandesh
+
+<% if @inviter&.name.present? -%>
+<%= @inviter.name %> invited you to join <%= @workspace.name %> as <%= @invitation.role %>.
+<% else -%>
+You've been invited to join <%= @workspace.name %> as <%= @invitation.role %>.
+<% end -%>
+Set your name and password to get in — it takes a minute.
+
+Accept the invitation:
+<%= @url %>
+
+This invitation expires on <%= @expires_on.strftime("%-d %B %Y") %>.
+If you weren't expecting it, ignore this email — nothing happens until you accept.
+
+--
+Sandesh — WhatsApp Business Platform marketing.

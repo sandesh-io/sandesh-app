@@ -13,7 +13,9 @@ Rails.application.routes.draw do
     resources :team, only: %i[index update destroy], controller: "team" do
       collection { post :leave }
     end
-    resources :invitations, only: %i[index create destroy]
+    resources :invitations, only: %i[index create destroy] do
+      member { post :resend }
+    end
     get "invite/:token", to: "invitations#preview"
     post "invite/:token/accept", to: "invitations#accept"
     resources :notifications, only: :index do
