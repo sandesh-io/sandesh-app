@@ -145,7 +145,7 @@ jobs:
       # every job above succeeded (a skipped or cancelled job fails it too).
       - name: Verify all jobs passed
         run: |
-          results='${{ join(needs.*.result, " ") }}'
+          results='${{ join(needs.*.result, ' ') }}'
           echo "job results: $results"
           for r in $results; do
             [ "$r" = "success" ] || { echo "::error::a required job did not pass"; exit 1; }
