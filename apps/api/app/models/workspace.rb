@@ -16,12 +16,14 @@ class Workspace < ApplicationRecord
 
   MODES = %w[mock live].freeze
   QUALITY_RATINGS = %w[GREEN YELLOW RED].freeze
+  INBOX_VISIBILITIES = %w[shared private].freeze
 
   encrypts :access_token
 
   validates :name, presence: true
   validates :mode, inclusion: { in: MODES }
   validates :quality_rating, inclusion: { in: QUALITY_RATINGS }
+  validates :inbox_visibility, inclusion: { in: INBOX_VISIBILITIES }
 
   before_save :sync_mode_column
 
@@ -32,6 +34,12 @@ class Workspace < ApplicationRecord
   def live? = !force_mock? && credentials.configured?
 
   def credentials = Whatsapp::Credentials.for(self)
+
+  # A private inbox partitions who on the team can see a thread — it does NOT
+  # split the thread. The workspace has one phone number, so the customer always
+  # sees one chat with the business and every message stays on one conversation
+  # row; visibility is the only thing that narrows. Owners keep the full view.
+  def private_inbox? = inbox_visibility == "private"
 
   # Operator-console kill switch: a suspended workspace's users cannot log in.
   def suspended? = suspended_at.present?

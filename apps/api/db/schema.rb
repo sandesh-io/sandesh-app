@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_07_28_120000) do
+ActiveRecord::Schema[8.1].define(version: 2026_07_29_120000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -406,6 +406,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_28_120000) do
     t.text "business_profile"
     t.datetime "created_at", null: false
     t.boolean "force_mock", default: false, null: false
+    t.string "inbox_visibility", default: "shared", null: false
     t.string "mode", default: "mock", null: false
     t.string "name", null: false
     t.string "phone_number_id"
@@ -415,6 +416,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_28_120000) do
     t.datetime "updated_at", null: false
     t.string "waba_id"
     t.index ["phone_number_id"], name: "index_workspaces_on_phone_number_id", unique: true, where: "(phone_number_id IS NOT NULL)"
+    t.check_constraint "inbox_visibility::text = ANY (ARRAY['shared'::character varying, 'private'::character varying]::text[])", name: "workspaces_inbox_visibility_check"
     t.check_constraint "mode::text = ANY (ARRAY['mock'::character varying::text, 'live'::character varying::text])", name: "workspaces_mode_check"
     t.check_constraint "quality_rating::text = ANY (ARRAY['GREEN'::character varying::text, 'YELLOW'::character varying::text, 'RED'::character varying::text])", name: "workspaces_quality_check"
   end
