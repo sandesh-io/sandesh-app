@@ -48,8 +48,17 @@ module V1
 
     private
 
+    # Workspace scoping alone is not enough here. These actions reach a message by
+    # id without ever touching the conversations scope, and both render inbox_json
+    # (body, contact, reaction authors) while react also fires a real reaction at
+    # the customer — so on a private inbox this is a read *and* a write into a
+    # teammate's thread unless it goes through the same gate.
     def load_message
       @message = current_workspace.messages.find(params[:id])
+      return unless current_workspace.private_inbox?
+
+      convo = visible_conversations.find_by(contact_id: @message.contact_id)
+      raise ActiveRecord::RecordNotFound if convo.nil?
     end
   end
 end

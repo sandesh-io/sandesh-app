@@ -8,6 +8,19 @@ class ApplicationController < ActionController::API
     current_user.workspace
   end
 
+  # The single gate for conversation access. On a private inbox a member sees only
+  # the threads assigned to them; the owner keeps the full view, because someone
+  # has to be able to re-route a mis-assigned thread or cover an absent member.
+  # Everything that reaches a conversation — directly, or sideways through a
+  # message or contact — resolves through here or Conversation#visible_to?, and a
+  # miss is a 404, never a 403: a 403 would confirm the thread exists.
+  def visible_conversations
+    scope = current_workspace.conversations
+    return scope unless current_workspace.private_inbox? && !current_user.owner?
+
+    scope.assigned_to(current_user.id)
+  end
+
   rescue_from ActiveRecord::RecordNotFound do
     render json: { error: "Not found" }, status: :not_found
   end

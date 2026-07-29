@@ -2,7 +2,7 @@ module V1
   class ConversationsController < ApplicationController
     # GET /v1/conversations?filter=all|mine|unassigned|open|resolved&q=
     def index
-      scope = current_workspace.conversations.includes(:contact, :assigned_user)
+      scope = visible_conversations.includes(:contact, :assigned_user)
       scope = apply_filter(scope, params[:filter])
       if params[:q].present?
         ids = current_workspace.contacts.where("name ILIKE :q OR wa_id ILIKE :q", q: "%#{params[:q]}%").select(:id)
@@ -11,8 +11,7 @@ module V1
 
       convos = scope.by_activity.limit(200).to_a
       # Two batch lookups instead of two queries per row: at 200 conversations the
-      # per-row version issued ~400 queries and loaded every message of every
-      # contact into Ruby just to find the newest one.
+      # per-row version was ~400 queries and loaded every message of every contact.
       last_messages = last_message_by_contact(convos.map(&:contact_id))
       unreads = unread_counts(convos)
 
@@ -28,8 +27,17 @@ module V1
     def create
       contact = current_workspace.contacts.find(params[:contact_id])
       # create_or_find_by!: two simultaneous "Message this person" clicks race the
-      # unique (workspace_id, contact_id) index — this absorbs the collision.
-      convo = current_workspace.conversations.create_or_find_by!(contact_id: contact.id)
+      # unique (workspace_id, contact_id) index — this absorbs the collision. The
+      # block runs on the create path only, so opening a brand-new thread in a
+      # private inbox claims it (an unowned row would be invisible to the very
+      # person who just opened it) while an existing thread keeps its owner.
+      convo = current_workspace.conversations.create_or_find_by!(contact_id: contact.id) do |c|
+        c.assigned_user_id = current_user.id if current_workspace.private_inbox?
+      end
+      # Found, not created, and it belongs to a teammate: reusing it here would
+      # hand over their thread. It has to read as absent.
+      raise ActiveRecord::RecordNotFound unless convo.previously_new_record? || convo.visible_to?(current_user)
+
       render json: detail(convo), status: convo.previously_new_record? ? :created : :ok
     end
 
@@ -99,6 +107,15 @@ module V1
         elsif params[:user_id].present?
           current_workspace.users.find(params[:user_id]).id
         end
+      # Unassigning on a private inbox is a one-way door: the moment the row loses
+      # its owner it drops out of the member's view and they cannot take it back.
+      # Owners are exempt — they can see everything, and they need this to reset a
+      # mis-routed thread.
+      if user_id.nil? && current_workspace.private_inbox? && !current_user.owner?
+        return render json: { error: "Hand this conversation to a teammate instead of unassigning it." },
+                      status: :unprocessable_entity
+      end
+
       convo.update!(assigned_user_id: user_id)
       render json: detail(convo)
     end
@@ -139,7 +156,7 @@ module V1
     private
 
     def find_convo
-      current_workspace.conversations.find(params[:id])
+      visible_conversations.find(params[:id])
     end
 
     def apply_filter(scope, filter)
@@ -152,11 +169,13 @@ module V1
       end
     end
 
+    # Counts follow the same visibility gate as the list — an "all" tab that counted
+    # threads the member can't open would just contradict the list underneath it.
     # One grouped query covers all five tabs: every bucket is a slice of
     # (status × assignee), and the cardinality is statuses × members.
     def filter_counts
       counts = Hash.new(0)
-      current_workspace.conversations.group(:status, :assigned_user_id).count.each do |(status, assigned_user_id), n|
+      visible_conversations.group(:status, :assigned_user_id).count.each do |(status, assigned_user_id), n|
         counts[:all] += n
         if status == "resolved"
           counts[:resolved] += n

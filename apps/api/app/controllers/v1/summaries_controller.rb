@@ -20,18 +20,23 @@ module V1
         approved_templates: ws.message_templates.approved.count,
         spend_cents: ws.campaigns.sum(:estimated_cost_cents),
 
-        # inbox snapshot — the daily-work surface
+        # inbox snapshot — the daily-work surface. Follows the same visibility gate
+        # as /v1/conversations: without it a private inbox would still put every
+        # teammate's customer names and message snippets on this dashboard.
         inbox: {
-          open: ws.conversations.where(status: %w[open pending snoozed]).count,
-          unassigned: ws.conversations.unassigned.where.not(status: "resolved").count,
-          resolved_today: ws.conversations.where(status: "resolved", resolved_at: Time.current.beginning_of_day..).count
+          open: visible_conversations.where(status: %w[open pending snoozed]).count,
+          unassigned: visible_conversations.unassigned.where.not(status: "resolved").count,
+          resolved_today: visible_conversations.where(status: "resolved", resolved_at: Time.current.beginning_of_day..).count
         },
 
-        # conversations needing an owner (up to 5) — actionable list
-        needs_attention: ws.conversations.unassigned.where.not(status: "resolved").by_activity.includes(:contact).limit(5).map do |c|
-          last = c.contact.messages.order(:created_at).last
-          { id: c.id, contact_id: c.contact_id, name: c.contact.name, snippet: last&.body, at: last&.created_at, unread: c.unread_count }
-        end,
+        # Up to 5 actionable threads. On a shared inbox that means unowned work;
+        # on a private one nobody but the owner ever sees an unassigned thread, so
+        # the useful list is the member's own unresolved threads.
+        needs_attention: needs_attention(ws),
+        # The list means two different things — say which, rather than making the
+        # dashboard re-derive it and risk labelling a member's own threads
+        # "needs an owner".
+        needs_attention_kind: own_view?(ws) ? "yours" : "unowned",
 
         # 7-day outbound activity for the trend chart (oldest → newest)
         daily_activity: daily_activity(ws),
@@ -45,6 +50,21 @@ module V1
     end
 
     private
+
+    # A member on a private inbox never sees an unassigned thread, so "unowned
+    # work" is an empty list for them by construction.
+    def own_view?(ws)
+      ws.private_inbox? && !current_user.owner?
+    end
+
+    def needs_attention(ws)
+      scope = visible_conversations.where.not(status: "resolved")
+      scope = scope.unassigned unless own_view?(ws)
+      scope.by_activity.includes(:contact).limit(5).map do |c|
+        last = c.contact.messages.order(:created_at).last
+        { id: c.id, contact_id: c.contact_id, name: c.contact.name, snippet: last&.body, at: last&.created_at, unread: c.unread_count }
+      end
+    end
 
     def daily_activity(ws)
       counts = ws.messages.outbound
