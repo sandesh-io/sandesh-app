@@ -9,8 +9,15 @@ module V1
         scope = scope.where(contact_id: ids)
       end
 
+      convos = scope.by_activity.limit(200).to_a
+      # Two batch lookups instead of two queries per row: at 200 conversations the
+      # per-row version issued ~400 queries and loaded every message of every
+      # contact into Ruby just to find the newest one.
+      last_messages = last_message_by_contact(convos.map(&:contact_id))
+      unreads = unread_counts(convos)
+
       render json: {
-        conversations: scope.by_activity.limit(200).map { |c| summary(c) },
+        conversations: convos.map { |c| summary(c, last_messages[c.contact_id], unreads[c.id] || 0) },
         counts: filter_counts
       }
     end
@@ -145,23 +152,51 @@ module V1
       end
     end
 
+    # One grouped query covers all five tabs: every bucket is a slice of
+    # (status × assignee), and the cardinality is statuses × members.
     def filter_counts
-      base = current_workspace.conversations
-      {
-        all: base.count,
-        mine: base.assigned_to(current_user.id).where.not(status: "resolved").count,
-        unassigned: base.unassigned.where.not(status: "resolved").count,
-        open: base.where(status: %w[open pending snoozed]).count,
-        resolved: base.where(status: "resolved").count
-      }
+      counts = Hash.new(0)
+      current_workspace.conversations.group(:status, :assigned_user_id).count.each do |(status, assigned_user_id), n|
+        counts[:all] += n
+        if status == "resolved"
+          counts[:resolved] += n
+        else
+          counts[:open] += n
+          counts[:mine] += n if assigned_user_id == current_user.id
+          counts[:unassigned] += n if assigned_user_id.nil?
+        end
+      end
+      %i[all mine unassigned open resolved].index_with { |key| counts[key] }
     end
 
-    def summary(convo)
-      last = convo.contact.messages.max_by(&:created_at)
+    # One row per contact via DISTINCT ON, riding index_messages_on_contact_id_and_created_at.
+    def last_message_by_contact(contact_ids)
+      return {} if contact_ids.empty?
+
+      Message.where(contact_id: contact_ids)
+             .select("DISTINCT ON (contact_id) id, contact_id, body, direction, created_at")
+             .order("contact_id, created_at DESC, id DESC")
+             .index_by(&:contact_id)
+    end
+
+    # Unread means "inbound since this conversation's own agent_read_at", so the
+    # cutoff differs per row — join it in and let Postgres group, rather than
+    # issuing one COUNT per conversation.
+    def unread_counts(convos)
+      return {} if convos.empty?
+
+      Conversation.where(id: convos.map(&:id))
+                  .joins("JOIN messages ON messages.contact_id = conversations.contact_id")
+                  .where("messages.direction = 'inbound'")
+                  .where("messages.created_at > COALESCE(conversations.agent_read_at, '-infinity'::timestamp)")
+                  .group("conversations.id").count
+    end
+
+    def summary(convo, last, unread)
       {
         id: convo.id, contact_id: convo.contact_id, name: convo.contact.name, wa_id: convo.contact.wa_id,
         status: convo.effective_status, assigned_user: convo.assigned_user&.slice(:id, :name),
-        window_open: convo.window_open?, unread_count: convo.unread_count,
+        window_open: convo.window_open?, unread_count: unread,
         last_message_at: last&.created_at, last_message: last&.body,
         last_direction: last&.direction, opt_in_status: convo.contact.opt_in_status
       }
