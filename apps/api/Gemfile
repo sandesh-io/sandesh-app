@@ -53,4 +53,4 @@ group :development, :test do
   gem "webmock"
 end
 
-gem "anthropic", "~> 1.0" # official Anthropic SDK — auto-reply bot
+gem "anthropic", "~> 1.59" # official Anthropic SDK — auto-reply bot
