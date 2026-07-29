@@ -79,7 +79,10 @@ module V1
     def session_payload(user, include_token: true)
       {
         user: user.as_json(only: %i[id name email role]),
-        workspace: user.workspace.as_json(only: %i[id name mode]),
+        # inbox_visibility rides along because it changes what the inbox and
+        # dashboard mean ("Unassigned" is not a thing a member can see on a private
+        # inbox), and every page already loads this payload.
+        workspace: user.workspace.as_json(only: %i[id name mode inbox_visibility]),
         token: include_token ? user.api_token : nil
       }.compact
     end
