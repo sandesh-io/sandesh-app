@@ -19,7 +19,7 @@ import {
   TextInput,
   useToast,
 } from "@/components/ui";
-import { Account, AutoReplyRule, ConnectionResult, PendingInvite, Settings, TeamMember, WorkspaceInfo } from "@/lib/types";
+import { Account, AutoReplyRule, ConnectionResult, InboxVisibility, PendingInvite, Settings, TeamMember, WorkspaceInfo } from "@/lib/types";
 
 /* ─── section registry ──────────────────────────────────────────────────── */
 
@@ -269,6 +269,8 @@ function WorkspaceSection({ role }: { role: Account["role"] }) {
   const [error, setError] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [saving, setSaving] = useState(false);
+  const [confirmPrivate, setConfirmPrivate] = useState(false);
+  const [switchingVisibility, setSwitchingVisibility] = useState(false);
   const isOwner = role === "owner";
 
   const load = useCallback(() => {
@@ -299,6 +301,26 @@ function WorkspaceSection({ role }: { role: Account["role"] }) {
     }
   }
 
+  // Flipping to private hides every teammate's thread from every member at once
+  // and hands the unowned ones out — worth a confirm. Flipping back only widens
+  // what people can see, so it applies straight away.
+  async function setVisibility(next: InboxVisibility) {
+    setSwitchingVisibility(true);
+    try {
+      const updated = await api<WorkspaceInfo>("/v1/workspace", {
+        method: "PATCH",
+        body: JSON.stringify({ inbox_visibility: next }),
+      });
+      setWs(updated);
+      toast.show("success", next === "private" ? "Members now see only their own conversations." : "The inbox is shared with the whole team again.");
+    } catch (e) {
+      toast.show("error", e instanceof Error ? e.message : "Couldn't change inbox visibility.");
+    } finally {
+      setSwitchingVisibility(false);
+      setConfirmPrivate(false);
+    }
+  }
+
   if (error) return <ErrorRetry message={error} onRetry={load} />;
   if (!ws) {
     return (
@@ -311,37 +333,89 @@ function WorkspaceSection({ role }: { role: Account["role"] }) {
   }
 
   const dirty = name.trim() !== ws.name;
+  const isPrivate = ws.inbox_visibility === "private";
 
   return (
-    <Card>
-      <SectionHeading title="Workspace" description="This is the business customers see as the sender. It appears on receipts and your WhatsApp profile." />
+    <div className="space-y-6">
+      <Card>
+        <SectionHeading title="Workspace" description="This is the business customers see as the sender. It appears on receipts and your WhatsApp profile." />
 
-      <Field label="Business name" hint={isOwner ? "Shown to your team and on billing." : "Only the workspace owner can change this."}>
-        <TextInput value={name} onChange={(e) => setName(e.target.value)} disabled={!isOwner} />
-      </Field>
+        <Field label="Business name" hint={isOwner ? "Shown to your team and on billing." : "Only the workspace owner can change this."}>
+          <TextInput value={name} onChange={(e) => setName(e.target.value)} disabled={!isOwner} />
+        </Field>
 
-      <dl className="mt-6">
-        <KeyValue label="Mode">
-          {ws.mode === "live" ? <Badge variant="success">● Live · Meta Cloud API</Badge> : <Badge variant="warning">● Mock · no Meta account</Badge>}
-        </KeyValue>
-        <KeyValue label="Members">
-          {ws.member_count} {ws.member_count === 1 ? "person" : "people"}
-        </KeyValue>
-        <KeyValue label="Created">{formatDate(ws.created_at)}</KeyValue>
-        <KeyValue label="Workspace ID">
-          <span className="tabular font-mono text-xs">#{ws.id}</span>
-        </KeyValue>
-      </dl>
+        <dl className="mt-6">
+          <KeyValue label="Mode">
+            {ws.mode === "live" ? <Badge variant="success">● Live · Meta Cloud API</Badge> : <Badge variant="warning">● Mock · no Meta account</Badge>}
+          </KeyValue>
+          <KeyValue label="Members">
+            {ws.member_count} {ws.member_count === 1 ? "person" : "people"}
+          </KeyValue>
+          <KeyValue label="Created">{formatDate(ws.created_at)}</KeyValue>
+          <KeyValue label="Workspace ID">
+            <span className="tabular font-mono text-xs">#{ws.id}</span>
+          </KeyValue>
+        </dl>
 
-      {isOwner && (
-        <div className="mt-5 flex items-center gap-3 border-t border-line pt-4">
-          <Button variant="primary" onClick={save} loading={saving} disabled={!dirty}>
-            Save workspace
-          </Button>
-          {!dirty && <span className="text-xs text-ink-muted">No changes to save.</span>}
+        {isOwner && (
+          <div className="mt-5 flex items-center gap-3 border-t border-line pt-4">
+            <Button variant="primary" onClick={save} loading={saving} disabled={!dirty}>
+              Save workspace
+            </Button>
+            {!dirty && <span className="text-xs text-ink-muted">No changes to save.</span>}
+          </div>
+        )}
+      </Card>
+
+      <Card>
+        <SectionHeading
+          title="Inbox visibility"
+          description="Who on your team can see a customer conversation. Your workspace has one WhatsApp number either way, so the customer always sees a single chat with your business — this only decides who inside Sandesh can open it."
+        />
+
+        <div className="flex items-start justify-between gap-4">
+          <div className="min-w-0">
+            <p className="font-semibold text-ink">{isPrivate ? "Private — each member sees only their own" : "Shared — the whole team sees every conversation"}</p>
+            <p className="mt-1 text-sm leading-relaxed text-ink-secondary">
+              {isPrivate
+                ? "New conversations are handed to whoever is carrying the fewest, and stay with them until they hand one over. You, as the owner, still see everything."
+                : "Anyone can pick up any conversation, see who else is on it, and triage what nobody has claimed yet."}
+            </p>
+          </div>
+          {isOwner && (
+            <Switch
+              checked={isPrivate}
+              onChange={(next) => (next ? setConfirmPrivate(true) : setVisibility("shared"))}
+              label="Private inbox"
+            />
+          )}
         </div>
-      )}
-    </Card>
+
+        {isPrivate && (
+          <p className="mt-4 rounded-2xl bg-warning-soft px-4 py-3 text-xs leading-relaxed text-warning">
+            Shared triage is off: members can&apos;t see unclaimed conversations, can&apos;t tell when a teammate is already replying, and can&apos;t cover for someone who is away. Only you see the full inbox.
+          </p>
+        )}
+
+        {!isOwner && <p className="mt-4 text-xs text-ink-muted">Only the workspace owner can change this.</p>}
+      </Card>
+
+      <ConfirmDialog
+        open={confirmPrivate}
+        onClose={() => setConfirmPrivate(false)}
+        onConfirm={() => setVisibility("private")}
+        title="Give each member their own inbox?"
+        variant="primary"
+        confirmLabel="Switch to private"
+        loading={switchingVisibility}
+        message={
+          <>
+            <p>Every member will immediately lose sight of conversations that aren&apos;t assigned to them, and any conversation nobody owns will be handed to a member now.</p>
+            <p className="mt-3">This turns off the shared-inbox habits your team may rely on — unclaimed-work triage, seeing who else is replying, and covering for someone who is away. You keep the full view. You can switch back at any time.</p>
+          </>
+        }
+      />
+    </div>
   );
 }
 
