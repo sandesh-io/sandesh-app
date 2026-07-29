@@ -173,6 +173,8 @@ export interface Summary {
   spend_cents: number;
   inbox: { open: number; unassigned: number; resolved_today: number };
   needs_attention: { id: number; contact_id: number; name: string; snippet: string | null; at: string | null; unread: number }[];
+  /** "unowned" = conversations nobody has claimed; "yours" = your own open threads, on a private inbox. */
+  needs_attention_kind: "unowned" | "yours";
   daily_activity: { date: string; label: string; count: number }[];
   quality_rating: "GREEN" | "YELLOW" | "RED";
   mode: "mock" | "live";
@@ -222,10 +224,19 @@ export interface Account {
   role: UserRole;
 }
 
+/**
+ * "shared" = one team inbox, every member sees every conversation.
+ * "private" = a member sees only the threads assigned to them; the owner still
+ * sees all of them. The workspace has one WhatsApp number either way, so the
+ * customer always sees a single chat — this splits visibility, not the thread.
+ */
+export type InboxVisibility = "shared" | "private";
+
 export interface WorkspaceInfo {
   id: number;
   name: string;
   mode: "mock" | "live";
+  inbox_visibility: InboxVisibility;
   created_at: string;
   member_count: number;
 }
