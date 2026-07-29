@@ -88,10 +88,14 @@ export default function DashboardPage() {
               ))}
             </div>
             {data.needs_attention.length === 0 ? (
-              <p className="rounded-2xl bg-success-soft px-4 py-3 text-sm text-success">✓ Every conversation has an owner — nice and tidy.</p>
+              <p className="rounded-2xl bg-success-soft px-4 py-3 text-sm text-success">
+                {data.needs_attention_kind === "yours"
+                  ? "✓ Nothing waiting on you — your inbox is clear."
+                  : "✓ Every conversation has an owner — nice and tidy."}
+              </p>
             ) : (
               <>
-                <p className="readout mb-2 text-ink-muted">Needs an owner</p>
+                <p className="readout mb-2 text-ink-muted">{data.needs_attention_kind === "yours" ? "Waiting on you" : "Needs an owner"}</p>
                 <ul className="space-y-1">
                   {data.needs_attention.map((c) => (
                     <li key={c.id}>

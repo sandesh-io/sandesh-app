@@ -10,7 +10,7 @@ import {
 } from "@/components/ui";
 import {
   CannedReply, ContactContext, Conversation, ConversationCounts, ConversationNote,
-  ConversationStatus, Message, MessageReaction, MessageStatus, Template,
+  ConversationStatus, InboxVisibility, Message, MessageReaction, MessageStatus, Template, UserRole,
 } from "@/lib/types";
 
 type Filter = "all" | "mine" | "unassigned" | "open" | "resolved";
@@ -98,7 +98,8 @@ function InboxContent() {
 
   const [templates, setTemplates] = useState<Template[]>([]);
   const [canned, setCanned] = useState<CannedReply[]>([]);
-  const [me, setMe] = useState<{ id: number; name: string } | null>(null);
+  const [me, setMe] = useState<{ id: number; name: string; role: UserRole } | null>(null);
+  const [visibility, setVisibility] = useState<InboxVisibility>("shared");
 
   const loadList = useCallback(() => {
     const qs = new URLSearchParams({ filter });
@@ -141,7 +142,9 @@ function InboxContent() {
   useEffect(() => {
     api<Template[]>("/v1/message_templates").then(setTemplates).catch(() => {});
     api<CannedReply[]>("/v1/canned_replies").then(setCanned).catch(() => {});
-    api<{ user: { id: number; name: string } }>("/v1/auth/me").then((r) => setMe(r.user)).catch(() => {});
+    api<{ user: { id: number; name: string; role: UserRole }; workspace: { inbox_visibility: InboxVisibility } }>("/v1/auth/me")
+      .then((r) => { setMe(r.user); setVisibility(r.workspace.inbox_visibility); })
+      .catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -168,18 +171,32 @@ function InboxContent() {
   if (error && !conversations) return <ErrorRetry message={error} onRetry={loadList} />;
   if (!conversations || !counts) return <PageSkeleton />;
 
-  const filterTabs = [
-    { value: "all" as Filter, label: "All", count: counts.all },
-    { value: "mine" as Filter, label: "Mine", count: counts.mine },
-    { value: "unassigned" as Filter, label: "Unassigned", count: counts.unassigned },
-    { value: "resolved" as Filter, label: "Resolved", count: counts.resolved },
-  ];
+  // On a private inbox a member only ever sees their own threads, so "Mine" is
+  // the same list as "All" and "Unassigned" can never return anything. Owners
+  // keep the full set — they still see the whole workspace.
+  const ownView = visibility === "private" && me?.role !== "owner";
+  const filterTabs = ownView
+    ? [
+        { value: "all" as Filter, label: "Yours", count: counts.all },
+        { value: "open" as Filter, label: "Open", count: counts.open },
+        { value: "resolved" as Filter, label: "Resolved", count: counts.resolved },
+      ]
+    : [
+        { value: "all" as Filter, label: "All", count: counts.all },
+        { value: "mine" as Filter, label: "Mine", count: counts.mine },
+        { value: "unassigned" as Filter, label: "Unassigned", count: counts.unassigned },
+        { value: "resolved" as Filter, label: "Resolved", count: counts.resolved },
+      ];
 
   return (
     <div className="animate-fade-in">
       <div className="mb-5">
         <h1 className="text-[2.1rem] leading-tight text-ink">Inbox</h1>
-        <p className="mt-1 text-sm text-ink-secondary">Your team&apos;s shared WhatsApp conversations — assign, resolve, and reply with AI help.</p>
+        <p className="mt-1 text-sm text-ink-secondary">
+          {ownView
+            ? "The WhatsApp conversations assigned to you — resolve and reply with AI help."
+            : "Your team’s shared WhatsApp conversations — assign, resolve, and reply with AI help."}
+        </p>
       </div>
 
       {/* Two columns at every breakpoint: contact list (fixed) + chat (fills the rest,
@@ -257,7 +274,7 @@ function InboxContent() {
         ) : !thread ? (
           <Card className="flex items-center justify-center"><p className="text-sm text-ink-muted">Opening conversation…</p></Card>
         ) : (
-          <ChatPane thread={thread} templates={templates} canned={canned} me={me} onAction={convoAction} onSent={() => { loadThread(); loadList(); }} toast={toast} />
+          <ChatPane thread={thread} templates={templates} canned={canned} me={me} ownView={ownView} onAction={convoAction} onSent={() => { loadThread(); loadList(); }} toast={toast} />
         )}
       </div>
     </div>
@@ -266,8 +283,9 @@ function InboxContent() {
 
 // ── Chat pane ────────────────────────────────────────────────────────────────
 
-function ChatPane({ thread, templates, canned, me, onAction, onSent, toast }: {
-  thread: Thread; templates: Template[]; canned: CannedReply[]; me: { id: number; name: string } | null;
+function ChatPane({ thread, templates, canned, me, ownView, onAction, onSent, toast }: {
+  thread: Thread; templates: Template[]; canned: CannedReply[]; me: { id: number; name: string; role: UserRole } | null;
+  ownView: boolean;
   onAction: (path: string, body?: object) => Promise<void>; onSent: () => void; toast: ReturnType<typeof useToast>;
 }) {
   const { contact, conversation, messages } = thread;
@@ -409,9 +427,18 @@ function ChatPane({ thread, templates, canned, me, onAction, onSent, toast }: {
       {/* 2 · action bar — three equal cells: assign · resolve · window status.
           Equal-width grid, labels truncate instead of wrapping at narrow widths. */}
       <div className="grid grid-cols-3 items-center gap-2 border-b border-line px-4 pb-3">
-        <Button variant="secondary" onClick={() => onAction("assign", { user_id: assignedToMe ? null : "me" })} className="w-full min-w-0 px-2">
-          <span className="truncate">{assignedToMe ? "Unassign" : "Assign to me"}</span>
-        </Button>
+        {/* On a private inbox every thread you can see is already yours, and giving
+            it up would put it out of your own reach — the API refuses it. Show the
+            state instead of an action that can only fail. */}
+        {ownView ? (
+          <span className="readout flex min-h-[44px] min-w-0 items-center justify-center rounded-full bg-subtle px-2 text-center text-ink-secondary">
+            <span className="truncate">Yours</span>
+          </span>
+        ) : (
+          <Button variant="secondary" onClick={() => onAction("assign", { user_id: assignedToMe ? null : "me" })} className="w-full min-w-0 px-2">
+            <span className="truncate">{assignedToMe ? "Unassign" : "Assign to me"}</span>
+          </Button>
+        )}
         {conversation.status === "resolved" ? (
           <Button variant="secondary" onClick={() => onAction("status", { status: "open" })} className="w-full min-w-0 px-2">
             <span className="truncate">Reopen</span>
