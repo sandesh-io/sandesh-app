@@ -23,6 +23,19 @@ updates:
         patterns: ["next", "react", "react-dom", "@types/react*"]
       dev-and-test:
         dependency-type: development
+    ignore:
+      # typescript 7 is the Go-native rewrite: its exports map drops
+      # lib/typescript.js, which is the exact file next/dist/lib/
+      # verify-typescript-setup.js probes. `tsc --noEmit` still passes, then
+      # `next build` dies with "do not have the required package(s) installed".
+      # Unpin once Next detects typescript@7 the way it detects
+      # @typescript/native-preview.
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      # @types/node major must track the Node we actually run (see ci.yml
+      # node-version and the deploy runtime), not the newest published major.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: github-actions
     directory: /
