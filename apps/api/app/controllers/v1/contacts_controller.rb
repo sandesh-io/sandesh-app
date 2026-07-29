@@ -14,9 +14,11 @@ module V1
         consent_events: contact.consent_events.chronological.map { |e|
           e.as_json(only: %i[id event source created_at])
         },
-        recent_messages: contact.messages.order(created_at: :desc).limit(20).map { |m|
-          m.as_json(only: %i[id direction body status created_at])
-        }.reverse,
+        # Contacts stay workspace-wide — the consent ledger is contact-scoped legal
+        # evidence, not a per-member record. The chat history is not: on a private
+        # inbox, reading a teammate's thread from here would walk straight around
+        # the /v1/conversations gate.
+        recent_messages: thread_visible?(contact) ? recent_messages(contact) : [],
       )
     end
 
@@ -41,6 +43,15 @@ module V1
     # and consent history (dependent: :destroy).
     def destroy
       contact = current_workspace.contacts.find(params[:id])
+      # Deleting a contact cascades their conversation, messages and consent
+      # history. On a private inbox that would let one member silently destroy a
+      # teammate's live thread, so the delete follows the same gate; the owner,
+      # who can see every thread, keeps the unconditional delete.
+      unless thread_visible?(contact)
+        return render json: { error: "This contact's conversation belongs to a teammate — ask them or the workspace owner to delete it." },
+                      status: :forbidden
+      end
+
       contact.destroy!
       head :no_content
     end
@@ -121,6 +132,22 @@ module V1
     end
 
     private
+
+    # A contact with no thread yet has nothing private about it (campaign sends
+    # leave messages without opening a conversation). Once a thread exists, it
+    # decides.
+    def thread_visible?(contact)
+      return true unless current_workspace.private_inbox?
+
+      convo = current_workspace.conversations.find_by(contact_id: contact.id)
+      convo.nil? || convo.visible_to?(current_user)
+    end
+
+    def recent_messages(contact)
+      contact.messages.order(created_at: :desc).limit(20).map { |m|
+        m.as_json(only: %i[id direction body status created_at])
+      }.reverse
+    end
 
     def contact_params
       params.permit(:name, :wa_id, tags: [])

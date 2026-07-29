@@ -13,6 +13,15 @@ class Conversation < ApplicationRecord
   # Sort: newest activity first (last inbound, else last outbound, else created).
   scope :by_activity, -> { order(Arel.sql("COALESCE(last_customer_at, last_agent_at, created_at) DESC")) }
 
+  # Row-level counterpart to ApplicationController#visible_conversations, for the
+  # paths that reach a conversation sideways (a message id, a contact id) instead
+  # of through the conversations scope.
+  def visible_to?(user)
+    return true unless workspace.private_inbox?
+
+    user.owner? || assigned_user_id == user.id
+  end
+
   def messages
     contact.messages
   end
