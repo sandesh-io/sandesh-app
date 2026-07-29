@@ -73,16 +73,42 @@ class Message < ApplicationRecord
     convo = workspace.conversations.find_by(contact_id:)
     if convo.nil?
       return if direction == "outbound" && campaign_id.present? # bulk send → no thread yet
-      convo = workspace.conversations.create!(contact_id:)
+
+      # create_or_find_by!: an inbound webhook and an agent opening the thread can
+      # race the unique (workspace_id, contact_id) index. It takes a savepoint, so
+      # losing the race costs a find rather than the whole message insert.
+      convo = workspace.conversations.create_or_find_by!(contact_id:) do |c|
+        c.assigned_user_id = routed_owner_id
+      end
     end
 
     if direction == "inbound"
       updates = { last_customer_at: created_at }
       updates[:status] = "open" if %w[resolved snoozed].include?(convo.status) # customer re-engaged
       updates[:snooze_until] = nil if convo.status == "snoozed"
+      # Self-heal: threads opened while the inbox was shared (or left unowned by a
+      # router failure) are invisible to members once it goes private. The next
+      # inbound is the natural moment to place them.
+      if convo.assigned_user_id.nil?
+        owner = routed_owner_id
+        updates[:assigned_user_id] = owner if owner
+      end
       convo.update!(updates)
     else
       convo.update!(last_agent_at: created_at)
     end
+  end
+
+  # Routing runs inside this message's own transaction and, for inbound, inside
+  # the webhook request. A raise here would roll the message back and hand Meta a
+  # non-200 it retries aggressively — an unrouted thread is recoverable from the
+  # needs-owner list, a dropped customer message is not.
+  def routed_owner_id
+    return nil unless workspace.private_inbox?
+
+    Inbox::Router.new(workspace).owner_for(contact_id)
+  rescue StandardError => e
+    Rails.logger.error("Inbox::Router failed (workspace=#{workspace_id} contact=#{contact_id}): #{e.class}: #{e.message}")
+    nil
   end
 end
