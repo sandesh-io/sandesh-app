@@ -16,8 +16,9 @@ DB: `sandesh_development` / `sandesh_test`.
 
 **Auth + tenancy (Phase-2, live):** Bearer token (Rails `signed_id`, 30-day expiry) via
 `POST /v1/auth/login|signup`; every `/v1` endpoint requires it and is scoped to
-`current_user.workspace` — never `Workspace.first` in app code (webhook routing by
-`metadata.phone_number_id` is the one exception). Dev login: `owner@sandesh.dev` / `password1234`.
+`current_user.workspace` — never `Workspace.first` in app code (webhook routing via
+`PhoneNumber.find_by(meta_phone_number_id: metadata.phone_number_id)` is the one exception).
+Dev login: `owner@sandesh.dev` / `password1234`.
 FE stores the token in localStorage (`src/lib/api.ts`), 401 → redirect `/login`.
 
 ## Run
@@ -36,10 +37,11 @@ cd apps/api && bundle exec rspec
 
 1. **Consent is the product.** Only `opt_in_status = 'opted_in'` contacts receive campaigns (`Campaign#audience`). Every opt-in records `opted_in_at` + `opt_in_source` — legal evidence under AU Spam Act 2003 / UK PECR. `STOP` inbound opts out immediately.
 2. **Templates:** business-initiated messages outside the 24h window are approved templates only. Marketing templates must contain an opt-out line (model validation enforces).
-3. **24-hour window:** free-form messages only while `contact.window_open?` (last inbound < 24h). API returns 422 otherwise — don't bypass.
+3. **24-hour window is per (phone number, contact) — Meta's actual scoping.** Free-form messages only while `conversation.window_open?` (this thread's `last_inbound_at` < 24h, Meta-timestamp anchored, forward-only via `Conversation.touch_window`). API returns 422 otherwise — don't bypass. `Contact#window_open?` is display-only ("any line open"), never a send gate.
 4. **Webhooks are idempotent:** raw payload → `WebhookEvent.ingest!` (SHA-256 dedupe) → 200 fast → `WebhookProcessJob`. Never process inline; Meta retries non-200s aggressively.
 5. **Receipts arrive out of order:** only `Message#advance_status!` may change message status (forward-only). Campaign counters move via `Campaign.update_counters` (atomic), never `counts[:x] += 1`.
-6. **Mock vs live:** `Whatsapp::Client.for(workspace)` picks transport; callers never branch on mode. Mock mode must stay a faithful simulation of the same code paths. `Workspace#live?` is **derived** — credentials resolve (`Whatsapp::Credentials`: workspace column → ENV) and `force_mock` is off; the `mode` column is synced back-compat only, never branch on it. Go-live runbook: `docs/GO_LIVE.md`.
+6. **Mock vs live:** `Whatsapp::Client.for(phone_number)` picks transport; callers never branch on mode. Mock mode must stay a faithful simulation of the same code paths. `Workspace#live?` is **derived** — credentials resolve (`Whatsapp::Credentials`: workspace column → ENV) and `force_mock` is off; the `mode` column is synced back-compat only, never branch on it. Go-live runbook: `docs/GO_LIVE.md`.
+7. **Every conversation and message lives on exactly one line** (`phone_number_id`, thread unique per `(phone_number_id, contact_id)`). Sends go out on an explicit `PhoneNumber`; non-default lines need their own Meta id and never fall back to the default number's credentials. Consent stays contact-level (runs to the business, not the line). Full invariants: `docs/MULTI_NUMBER.md`.
 
 ## Database discipline
 

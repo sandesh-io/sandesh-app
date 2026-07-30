@@ -45,6 +45,8 @@
 ### Rules of the road
 - Business-initiated messages outside the 24h window = **approved templates only** (MARKETING / UTILITY / AUTHENTICATION categories; ML review, minutes–24h).
 - Inbound customer message opens a 24h CSW → free-form messages allowed (and free).
+- **CSW is scoped per (business phone number, customer) pair** — verified 2026-07-30 against Meta's send-messages doc: "When a WhatsApp user messages you or calls you, a 24-hour timer called a customer service window starts… messages or calls again before the timer expires, the timer resets." Each number×customer pairing runs its own independent timer; a WABA-level or business-level window does not exist. Calls open/refresh it too (Calling API events — not ingested yet, issue #44). This scoping is why Sandesh keys conversations and the window per `phone_number` (see [MULTI_NUMBER.md](MULTI_NUMBER.md)).
+- **Number capacity:** a new WABA registers **2** phone numbers; **20** after business verification (or on reaching a 2K messaging limit). Templates are **per-WABA** — going past 20 numbers means a second WABA and a fragmented template library. Per-member-number products are therefore post-verification, ≤20-member features.
 - Interactive: reply buttons (3), lists (10), CTA-URL, catalog/product messages, **WhatsApp Flows** (native in-chat multi-screen forms — bookings, KYC, checkout; 3–5× completion claimed).
 - **General-purpose AI chatbot ban since Jan 15, 2026** (ChatGPT/Copilot/Perplexity exited). Business-task bots (support, order status, booking) fully allowed — a Sandesh AI-agent feature is fine if business-scoped.
 - **Calling API is GA** (per-minute, 6-second increments). **MM Lite API** = parallel marketing send path with ads-style delivery optimization (+9–30% delivery claimed), same price; industry expects it to become the marketing path.
@@ -91,6 +93,7 @@
 
 ## 6. Key uncertainties
 
+0. Whether an inbound **reaction** (`type: "reaction"`) opens/refreshes the CSW — Meta's docs say "messages or calls" without addressing reactions. Current code treats a reaction as window-moving; tracked in issue #43. If Meta disagrees, live sends fail 131047 (handled) but mock mode over-permits.
 1. Nepal standalone marketing rate (Oct 1, 2026) — unpublished; current $0.0732 is the planning number.
 2. MM Lite becoming mandatory for marketing — BSP speculation, unconfirmed.
 3. Per-user cap "~2 marketing/day" — observed, not published.

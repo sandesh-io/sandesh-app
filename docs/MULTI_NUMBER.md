@@ -1,0 +1,50 @@
+# Multi-number per workspace — architecture
+
+*Shipped 2026-07-30. Decision record: [discussion #41](https://github.com/sandesh-io/sandesh-app/discussions/41). Data model: PR #42. Product surface: PR #45.*
+
+## The one fact everything hangs on
+
+Meta scopes the **24-hour customer-service window per (business phone number, customer) pair** — not per WABA, not per workspace (verified against Meta's docs; see [RESEARCH.md](RESEARCH.md) §"Rules of the road"). Quality rating is also per number. A conversation, as Meta sees it, is a *(number, customer)* pairing.
+
+## Design A vs Design B
+
+**Design A — each number is its own front door (what we built).** The customer messages a member's/team's number directly (business card, click-to-chat, website). The webhook hits that line, the window opens on that line, replies flow free-form on the same line. Native alignment with the API.
+
+**Design B — global gateway number relaying to member lines (rejected, do not resurrect).** Customer messages MAIN; member replies from their own number. The inbound opened the window on MAIN only → member's line is template-only, and the template lands as a new chat from an unknown number. Fights the platform on every message.
+
+A main number can still exist under Design A — as a **front desk**: it takes cold inbound and hands off via a `wa.me/<member-number>` link. The customer's click opens a fresh chat, which legitimately opens the window on the member's line. Never relay.
+
+## Data model
+
+- `phone_numbers` — one row per registered line. Every workspace holds a **default row** mirroring the legacy `workspaces.phone_number_id` / `business_phone_number` columns (still the credential source of truth; synced by `Workspace#sync_default_phone_number`, self-healing on read).
+- `conversations` and `messages` carry `phone_number_id NOT NULL`; threads are unique per `(phone_number_id, contact_id)` — Meta's real conversation unit. One contact can hold independent threads on different lines.
+- The 24h window lives on `conversations.last_inbound_at` — advanced **forward-only from Meta's inbound timestamp** (`Conversation.touch_window`), mirroring the contact-level anchor (`contacts.last_inbound_at`, display-only). Enforced in `V1::ConversationsController#reply` via `Conversation#window_open?`.
+- **Consent stays on `Contact`.** Consent runs to the business, not the line (AU Spam Act / UK PECR frame consent per legal sender; Meta's opt-in policy is per business). An opt-out received on any line suppresses campaigns from all lines.
+
+## Line purposes (`phone_numbers.purpose`)
+
+| Purpose | Routing | Notes |
+|---|---|---|
+| `shared` | `Inbox::Router` / manual claim | The team line. Default for every new row. |
+| `personal` | Every inbound thread auto-assigns to the line's `assigned_user` | The member's front door (brokers/agents/consultants). Purpose-checked in `Message#routed_owner_id`, so demoting the line hands routing back to the router; deleting the member demotes their lines to shared first. Assignee required (app-level invariant). |
+| `campaign` | n/a (sending only) | Dedicated marketing sender — a bad blast collects blocks on a line no live conversation depends on. One per workspace (partial unique index). The sending line is **pinned on the campaign at dispatch** so mid-blast re-tagging can't split a campaign across sender numbers. Caveat: severe/repeated violations can still trigger WABA-level enforcement. |
+
+## Invariants (violating any is a regression)
+
+1. Non-default lines must carry their own `meta_phone_number_id`; per-line credentials (`Whatsapp::Credentials.for(workspace, phone_number:)`) never fall back to the default number — otherwise sends silently leave on the wrong line while being attributed to the right one.
+2. `Whatsapp::Client.for(phone_number)` — every send goes out on an explicit line. Callers never branch on mode.
+3. Webhooks route by `PhoneNumber.find_by(meta_phone_number_id:)`, globally (tenant lookup). Missing metadata id → recorded unroutable, never guessed.
+4. **ENV go-live self-heal:** an ENV-configured workspace's default row mirrors the *resolved* credential id, and `WebhookProcessJob#adopt_env_line` adopts the ENV number onto the lone live workspace — so inbound STOPs can never be dropped as unroutable while campaigns keep sending (legal failure, not cosmetic).
+5. Re-pointing a row at a different Meta id clears that line's conversation window anchors (`PhoneNumber#clear_line_windows`) — simulated/old-line windows have no counterpart at Meta (free-form into one → 131047). Single-line workspaces also clear contact anchors.
+6. A new thread inherits the contact's window anchor **only while the workspace is single-number** — with more lines the contact anchor may carry another line's window.
+7. Sync-from-Meta (`Whatsapp::PhoneNumberSync`) is gated on the workspace's **own credential columns**, never the ENV fallback — in a shared-ENV install every workspace resolves the same WABA, and the first mover would otherwise claim (and receive webhooks for) another tenant's lines. It adopts the workspace's own ENV-era default row instead of duplicating its active number, and never steals a meta id already claimed elsewhere.
+
+## Capacity reality (from RESEARCH.md)
+
+2 numbers until business verification, 20 after. Per-member numbers are a post-verification capability for teams ≤20; past that a second WABA is required and the template library fragments — treat >20 as out of scope.
+
+## Open follow-ups
+
+- #43 — verify whether reactions open/refresh the window (code currently assumes yes; mock may over-permit).
+- #44 — calls open/refresh the window; call webhooks not ingested.
+- #46 — consent-event line evidence (wamid + line on STOP), flagging numbers removed from the WABA, per-line quality in the UI.

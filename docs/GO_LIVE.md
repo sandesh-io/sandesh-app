@@ -97,6 +97,22 @@ Window reset on connect: pointing the workspace at a different phone number ID
 counterpart at Meta, and a free-form send into one would fail with error 131047.
 Customers re-open their window with their next real message.
 
+ENV-only setups self-heal: if credentials live purely in `.env` (workspace
+columns empty), the first inbound webhook adopts the ENV phone number ID onto
+the workspace's default line so replies — including STOP — route correctly.
+Running "Verify connection" in Settings does the same thing sooner; do that as
+part of go-live.
+
+## 4b. Multiple numbers (optional)
+
+Settings → Numbers manages additional lines once the WABA has more than one
+registered number ("Sync from Meta" mirrors them — requires this workspace's
+own token + WABA ID in Settings, not just `.env`). Each line can be **shared**
+(team inbox), **personal** (all its conversations auto-assign to one member),
+or **campaign** (marketing sends leave from it, keeping conversational lines'
+quality ratings out of the blast radius). Capacity: 2 numbers before business
+verification, up to 20 after. Architecture + invariants: [MULTI_NUMBER.md](MULTI_NUMBER.md).
+
 ## 5. Templates
 
 Business-initiated messages outside the 24-hour window are approved templates
