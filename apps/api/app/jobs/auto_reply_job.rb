@@ -21,9 +21,11 @@ class AutoReplyJob < ApplicationJob
     reply = Ai::Responder.new(workspace).call(contact:, inbound_body: inbound.body)
     return if reply.blank? # no rule + no LLM answer → leave it for a human
 
-    result = Whatsapp::Client.for(workspace).send_text(contact:, body: reply)
+    # Reply on the line the customer wrote to — that's where their window is open.
+    result = Whatsapp::Client.for(inbound.phone_number).send_text(contact:, body: reply)
     workspace.messages.create!(
-      contact:, direction: "outbound", body: reply, automated: true,
+      contact:, phone_number: inbound.phone_number,
+      direction: "outbound", body: reply, automated: true,
       status: result.ok? ? "sent" : "failed",
       wa_message_id: result.wa_message_id, error_message: result.error
     )

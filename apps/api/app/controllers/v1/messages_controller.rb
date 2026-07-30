@@ -21,7 +21,7 @@ module V1
                       status: :unprocessable_entity
       end
 
-      result = Whatsapp::Client.for(current_workspace)
+      result = Whatsapp::Client.for(@message.phone_number)
                                .send_reaction(contact: @message.contact, wa_message_id: @message.wa_message_id, emoji:)
       unless result.ok?
         return render json: { error: result.error || "WhatsApp rejected the reaction." }, status: :bad_gateway
@@ -40,7 +40,7 @@ module V1
       # Best-effort on Meta's side (see Whatsapp::Client#remove_reaction): the local
       # record goes either way, so the inbox can't be stuck showing an emoji the agent
       # already cleared.
-      Whatsapp::Client.for(current_workspace)
+      Whatsapp::Client.for(@message.phone_number)
                       .remove_reaction(contact: @message.contact, wa_message_id: @message.wa_message_id)
       reaction.destroy!
       render json: @message.reload.inbox_json
@@ -57,7 +57,7 @@ module V1
       @message = current_workspace.messages.find(params[:id])
       return unless current_workspace.private_inbox?
 
-      convo = visible_conversations.find_by(contact_id: @message.contact_id)
+      convo = visible_conversations.find_by(contact_id: @message.contact_id, phone_number_id: @message.phone_number_id)
       raise ActiveRecord::RecordNotFound if convo.nil?
     end
   end

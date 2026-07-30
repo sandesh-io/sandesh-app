@@ -8,10 +8,13 @@ module Whatsapp
   # WHATSAPP_ACCESS_TOKEN is the canonical env name; WHATSAPP_TOKEN is still read
   # for back-compat with existing `.env` files.
   Credentials = Data.define(:access_token, :phone_number_id, :waba_id, :app_secret, :graph_version) do
-    def self.for(workspace)
+    # A specific line can override the phone_number_id (its meta id); token and
+    # WABA stay workspace-level — Meta scopes the access token to the WABA, so
+    # every line under a workspace shares them.
+    def self.for(workspace, phone_number: nil)
       new(
         access_token: first_present(workspace.access_token, ENV["WHATSAPP_ACCESS_TOKEN"], ENV["WHATSAPP_TOKEN"]),
-        phone_number_id: first_present(workspace.phone_number_id, ENV["WHATSAPP_PHONE_NUMBER_ID"]),
+        phone_number_id: first_present(phone_number&.meta_phone_number_id, workspace.phone_number_id, ENV["WHATSAPP_PHONE_NUMBER_ID"]),
         waba_id: first_present(workspace.waba_id, ENV["WHATSAPP_WABA_ID"]),
         app_secret: ENV["WHATSAPP_APP_SECRET"].presence,
         graph_version: ENV.fetch("WHATSAPP_GRAPH_VERSION", "v25.0")

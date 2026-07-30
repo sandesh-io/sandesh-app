@@ -10,6 +10,13 @@ FactoryBot.define do
     end
   end
 
+  # Rarely needed directly: creating a workspace already creates its default
+  # row (Workspace#sync_default_phone_number). This is for explicit extra lines.
+  factory :phone_number do
+    workspace
+    sequence(:meta_phone_number_id) { |n| "3000000#{format('%04d', n)}" }
+  end
+
   factory :user do
     workspace
     name { Faker::Name.name }

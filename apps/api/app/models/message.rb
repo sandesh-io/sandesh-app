@@ -1,5 +1,8 @@
 class Message < ApplicationRecord
   belongs_to :workspace
+  # The line this message travelled on — receipts, cost, and the thread it
+  # belongs to all key on it.
+  belongs_to :phone_number
   belongs_to :campaign, optional: true
   belongs_to :contact
   has_many :reactions, class_name: "MessageReaction", dependent: :destroy
@@ -26,9 +29,17 @@ class Message < ApplicationRecord
   validates :direction, inclusion: { in: DIRECTIONS }
   validates :status, inclusion: { in: STATUSES }
   validates :body, presence: true
+  # App-level mirror of an invariant the DB can't hold (composite FK isn't
+  # representable in schema.rb): a message on another tenant's line would send
+  # through the wrong credentials.
+  validate :phone_number_belongs_to_workspace
 
   scope :outbound, -> { where(direction: "outbound") }
   scope :inbound, -> { where(direction: "inbound") }
+
+  # Single-number ergonomics: callers that don't say which line mean the
+  # workspace's default one. Paths that know the line (webhooks) set it.
+  before_validation :assign_default_phone_number, on: :create
 
   # Keep the shared-inbox conversation in step with every message, from any path
   # (webhook, mock, agent reply, auto-reply). Campaign bulk sends don't spawn a
@@ -69,15 +80,25 @@ class Message < ApplicationRecord
     }
   end
 
+  def assign_default_phone_number
+    self.phone_number ||= workspace&.default_phone_number
+  end
+
+  def phone_number_belongs_to_workspace
+    return if phone_number.nil? || phone_number.workspace_id == workspace_id
+
+    errors.add(:phone_number, "must belong to the message's workspace")
+  end
+
   def touch_conversation
-    convo = workspace.conversations.find_by(contact_id:)
+    convo = workspace.conversations.find_by(contact_id:, phone_number_id:)
     if convo.nil?
       return if direction == "outbound" && campaign_id.present? # bulk send → no thread yet
 
       # create_or_find_by!: an inbound webhook and an agent opening the thread can
-      # race the unique (workspace_id, contact_id) index. It takes a savepoint, so
-      # losing the race costs a find rather than the whole message insert.
-      convo = workspace.conversations.create_or_find_by!(contact_id:) do |c|
+      # race the unique (phone_number_id, contact_id) index. It takes a savepoint,
+      # so losing the race costs a find rather than the whole message insert.
+      convo = workspace.conversations.create_or_find_by!(contact_id:, phone_number_id:) do |c|
         c.assigned_user_id = routed_owner_id
       end
     end

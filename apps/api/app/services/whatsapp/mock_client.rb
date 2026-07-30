@@ -3,8 +3,8 @@ module Whatsapp
   # progression is simulated by MockLifecycleJob so the product demos without
   # a Meta account.
   class MockClient
-    def initialize(workspace)
-      @workspace = workspace
+    def initialize(phone_number)
+      @phone_number = phone_number
     end
 
     def send_template(contact:, template:, values:) = fake_success

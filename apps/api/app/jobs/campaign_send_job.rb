@@ -35,7 +35,8 @@ class CampaignSendJob < ApplicationJob
     end
 
     template = campaign.message_template
-    result = Whatsapp::Client.for(campaign.workspace).send_template(
+    line = campaign.workspace.default_phone_number
+    result = Whatsapp::Client.for(line).send_template(
       contact:, template:, values: campaign.variable_values
     )
 
@@ -50,6 +51,7 @@ class CampaignSendJob < ApplicationJob
 
     message = campaign.messages.create!(
       workspace: campaign.workspace,
+      phone_number: line,
       contact:,
       direction: "outbound",
       body: template.render(campaign.variable_values, contact.name),

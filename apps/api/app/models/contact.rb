@@ -49,6 +49,14 @@ class Contact < ApplicationRecord
     last_inbound_at.present? && last_inbound_at > CSW_DURATION.ago
   end
 
+  # Forward-only conditional UPDATE, mirrored by Conversation.touch_window:
+  # concurrent jobs / retried old events must never rewind the anchor.
+  def self.touch_window(contact_id, anchor)
+    where(id: contact_id)
+      .where("last_inbound_at IS NULL OR last_inbound_at < ?", anchor)
+      .update_all(last_inbound_at: anchor, updated_at: Time.current)
+  end
+
   private
 
   def log_consent_change
