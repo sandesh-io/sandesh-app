@@ -28,6 +28,32 @@ RSpec.describe Conversation do
     end
   end
 
+  # A personal line IS the routing decision (Design A): the customer chose to
+  # message this member's number, so the thread is theirs regardless of the
+  # workspace's inbox visibility.
+  describe "personal-line routing" do
+    it "auto-assigns a new inbound thread to the line's member, even on a shared inbox" do
+      member = create(:user, workspace:, role: "member")
+      line = create(:phone_number, workspace:, purpose: "personal", assigned_user: member)
+
+      create(:message, workspace:, contact:, phone_number: line, direction: "inbound", body: "Hi")
+
+      expect(workspace.inbox_visibility).to eq("shared")
+      convo = workspace.conversations.find_by!(phone_number: line)
+      expect(convo.assigned_user_id).to eq(member.id)
+    end
+
+    it "falls through when the assignee is disabled — the thread stays unassigned on a shared inbox" do
+      member = create(:user, :disabled, workspace:, role: "member")
+      line = create(:phone_number, workspace:, purpose: "personal", assigned_user: member)
+
+      create(:message, workspace:, contact:, phone_number: line, direction: "inbound", body: "Hi")
+
+      convo = workspace.conversations.find_by!(phone_number: line)
+      expect(convo.assigned_user_id).to be_nil
+    end
+  end
+
   describe "#unread_count" do
     it "counts inbound messages after the agent's last read" do
       convo = workspace.conversations.create!(contact:, agent_read_at: 1.hour.ago)
@@ -51,6 +77,19 @@ RSpec.describe Conversation do
 
       expect(convo.phone_number).to eq(workspace.default_phone_number)
       expect(convo.window_open?).to be(true)
+    end
+
+    # Cross-line window leak (compliance review): with several lines the contact
+    # anchor may have been earned on ANOTHER line — a new thread must not
+    # inherit it, or free-form sends go out where Meta's timer never started.
+    it "does not seed the window from the contact once the workspace has more than one line" do
+      create(:phone_number, workspace:)
+      contact.update!(last_inbound_at: 1.hour.ago)
+
+      convo = workspace.conversations.create!(contact:)
+
+      expect(convo.last_inbound_at).to be_nil
+      expect(convo.window_open?).to be(false)
     end
 
     it "keeps one thread per (line, customer) — Meta's real conversation unit" do

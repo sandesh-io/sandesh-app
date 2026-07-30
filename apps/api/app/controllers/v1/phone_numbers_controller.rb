@@ -1,0 +1,108 @@
+module V1
+  # The workspace's WhatsApp lines. Reading is open to every member (the inbox
+  # line filter needs the list); changing lines re-points where customer
+  # conversations and campaigns run, so every mutation is owner-only.
+  class PhoneNumbersController < ApplicationController
+    before_action :require_owner!, except: :index
+
+    def index
+      numbers = current_workspace.phone_numbers.includes(:assigned_user).order(:id).to_a
+      thread_counts = current_workspace.conversations.group(:phone_number_id).count
+      default_id = numbers.first&.id # ordered by id — first is the default line
+      render json: {
+        phone_numbers: numbers.map { |n| serialize(n, thread_counts[n.id] || 0, default_id:) },
+        campaign_phone_number_id: current_workspace.campaign_phone_number&.id
+      }
+    end
+
+    # POST /v1/phone_numbers — register a line already provisioned at Meta.
+    def create
+      number = current_workspace.phone_numbers.create!(number_params)
+      render json: serialize(number, 0), status: :created
+    rescue ActiveRecord::RecordNotUnique => e
+      render_not_unique(e)
+    end
+
+    # PATCH /v1/phone_numbers/:id — purpose, assignment, labels, meta id.
+    def update
+      number = current_workspace.phone_numbers.find(params[:id])
+      # One transaction: the default row and the legacy workspace columns mirror
+      # each other, and a half-applied edit would desync them. Both directions
+      # are written so the workspace-side sync callback re-mirrors identical
+      # values instead of clobbering this request's edits.
+      ActiveRecord::Base.transaction do
+        number.update!(number_params)
+        if number.default_line?
+          mirror = {}
+          mirror[:phone_number_id] = number.meta_phone_number_id if current_workspace.phone_number_id != number.meta_phone_number_id
+          mirror[:business_phone_number] = number.display_phone_number if current_workspace.business_phone_number != number.display_phone_number
+          current_workspace.update!(mirror) if mirror.any?
+        end
+      end
+      render json: serialize(number.reload, current_workspace.conversations.where(phone_number: number).count)
+    rescue ActiveRecord::RecordNotUnique => e
+      render_not_unique(e)
+    end
+
+    # DELETE /v1/phone_numbers/:id — only an empty, non-default line can go.
+    def destroy
+      number = current_workspace.phone_numbers.find(params[:id])
+      if number.destroy
+        head :no_content
+      else
+        render json: { error: number.errors.full_messages.to_sentence }, status: :unprocessable_entity
+      end
+    end
+
+    # POST /v1/phone_numbers/sync — mirror the WABA's registered numbers so
+    # nobody types phone_number_ids by hand. Live workspaces only.
+    def sync
+      result = Whatsapp::PhoneNumberSync.call(current_workspace)
+      if result.ok?
+        render json: { synced: result.synced, skipped: result.skipped }
+      else
+        render json: { error: result.error }, status: :unprocessable_entity
+      end
+    end
+
+    private
+
+    # Two distinct unique indexes can fire here; the copy must say which rule bit.
+    def render_not_unique(error)
+      message =
+        if error.message.include?("index_phone_numbers_one_campaign_line")
+          "This workspace already has a campaign line — change the existing one instead."
+        else
+          "That phone number ID is already connected."
+        end
+      render json: { error: message }, status: :unprocessable_entity
+    end
+
+    def number_params
+      permitted = params.permit(:meta_phone_number_id, :display_phone_number, :display_name, :purpose, :assigned_user_id)
+      # Resolve assignment through the workspace's own users — an unscoped id
+      # would hand a line (and every thread on it) to another tenant's member.
+      if permitted.key?(:assigned_user_id)
+        permitted[:assigned_user_id] =
+          permitted[:assigned_user_id].presence && current_workspace.users.find(permitted[:assigned_user_id]).id
+      end
+      permitted
+    end
+
+    def serialize(number, thread_count, default_id: nil)
+      {
+        id: number.id,
+        meta_phone_number_id: number.meta_phone_number_id,
+        display_phone_number: number.display_phone_number,
+        display_name: number.display_name,
+        label: number.label,
+        purpose: number.purpose,
+        quality_rating: number.quality_rating,
+        assigned_user: number.assigned_user&.slice(:id, :name),
+        default_line: default_id ? number.id == default_id : number.default_line?,
+        thread_count:,
+        created_at: number.created_at
+      }
+    end
+  end
+end

@@ -40,6 +40,30 @@ RSpec.describe "V1::Conversations" do
     end
   end
 
+  describe "GET /v1/conversations?phone_number_id=" do
+    it "narrows the list AND the counts to that line, and rows carry the line chip" do
+      other_line = create(:phone_number, workspace:, display_name: "Support AU")
+      contact_a = create(:contact, workspace:)
+      contact_b = create(:contact, workspace:)
+      create(:message, workspace:, contact: contact_a, direction: "inbound", body: "on the default line")
+      create(:message, workspace:, contact: contact_b, phone_number: other_line, direction: "inbound", body: "on the other line")
+
+      get "/v1/conversations", params: { phone_number_id: other_line.id }, headers: auth_headers(user)
+
+      body = response.parsed_body
+      row = body["conversations"].sole
+      expect(row).to include(
+        "contact_id" => contact_b.id,
+        "phone_number" => { "id" => other_line.id, "label" => "Support AU", "purpose" => "shared" }
+      )
+      # Counts follow the same line filter — they must never contradict the list.
+      expect(body["counts"]).to include("all" => 1, "open" => 1)
+
+      get "/v1/conversations", headers: auth_headers(user)
+      expect(response.parsed_body["counts"]["all"]).to eq(2)
+    end
+  end
+
   describe "PATCH /v1/conversations/:id/assign" do
     let(:contact) { create(:contact, workspace:) }
     let(:convo) { workspace.conversations.create!(contact:) }

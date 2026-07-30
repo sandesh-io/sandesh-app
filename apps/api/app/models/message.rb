@@ -124,7 +124,16 @@ class Message < ApplicationRecord
   # the webhook request. A raise here would roll the message back and hand Meta a
   # non-200 it retries aggressively — an unrouted thread is recoverable from the
   # needs-owner list, a dropped customer message is not.
+  #
+  # A personal line IS the routing decision: the customer chose to message this
+  # member's number, so the thread is theirs — Inbox::Router isn't consulted and
+  # inbox visibility doesn't matter. Purpose is checked, not just the assignee:
+  # a line demoted back to shared must return to the router even if a stale
+  # assignment survived. Falls through if the member was disabled (a black-hole
+  # assignment is worse than the router's pick).
   def routed_owner_id
+    line_owner = phone_number&.assigned_user if phone_number&.purpose == "personal"
+    return line_owner.id if line_owner && !line_owner.disabled?
     return nil unless workspace.private_inbox?
 
     Inbox::Router.new(workspace).owner_for(contact_id)

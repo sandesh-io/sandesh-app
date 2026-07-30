@@ -9,8 +9,9 @@ import {
   TextInput, useToast,
 } from "@/components/ui";
 import {
-  CannedReply, ContactContext, Conversation, ConversationCounts, ConversationNote,
-  ConversationStatus, InboxVisibility, Message, MessageReaction, MessageStatus, Template, UserRole,
+  CannedReply, ContactContext, Conversation, ConversationCounts, ConversationLine, ConversationNote,
+  ConversationStatus, InboxVisibility, Message, MessageReaction, MessageStatus, PhoneNumber,
+  PhoneNumbersResponse, Template, UserRole,
 } from "@/lib/types";
 
 type Filter = "all" | "mine" | "unassigned" | "open" | "resolved";
@@ -23,7 +24,13 @@ const statusChip: Record<ConversationStatus, { variant: "success" | "warning" | 
 };
 
 interface Thread {
-  conversation: { id: number; status: ConversationStatus; window_open: boolean; assigned_user: { id: number; name: string } | null };
+  conversation: {
+    id: number;
+    status: ConversationStatus;
+    window_open: boolean;
+    assigned_user: { id: number; name: string } | null;
+    phone_number: ConversationLine;
+  };
   contact: ContactContext;
   messages: Message[];
   notes: ConversationNote[];
@@ -101,16 +108,22 @@ function InboxContent() {
   const [me, setMe] = useState<{ id: number; name: string; role: UserRole } | null>(null);
   const [visibility, setVisibility] = useState<InboxVisibility>("shared");
 
+  // The workspace's WhatsApp lines. One line = today's simple inbox, so every
+  // line-related surface (filter, row chips, "via" hint) appears only at >1.
+  const [lines, setLines] = useState<PhoneNumber[]>([]);
+  const [lineFilter, setLineFilter] = useState<number | null>(null);
+
   const loadList = useCallback(() => {
     const qs = new URLSearchParams({ filter });
     if (query) qs.set("q", query);
+    if (lineFilter != null) qs.set("phone_number_id", String(lineFilter));
     api<{ conversations: Conversation[]; counts: ConversationCounts }>(`/v1/conversations?${qs}`)
       .then((r) => {
         setConversations(r.conversations);
         setCounts(r.counts);
       })
       .catch((e) => setError(e.message));
-  }, [filter, query]);
+  }, [filter, query, lineFilter]);
 
   // Deep links from Contacts and the dashboard carry a CONTACT id, not a conversation
   // id — the whole point is messaging someone who may have no thread yet. Open theirs
@@ -142,6 +155,7 @@ function InboxContent() {
   useEffect(() => {
     api<Template[]>("/v1/message_templates").then(setTemplates).catch(() => {});
     api<CannedReply[]>("/v1/canned_replies").then(setCanned).catch(() => {});
+    api<PhoneNumbersResponse>("/v1/phone_numbers").then((r) => setLines(r.phone_numbers)).catch(() => {});
     api<{ user: { id: number; name: string; role: UserRole }; workspace: { inbox_visibility: InboxVisibility } }>("/v1/auth/me")
       .then((r) => { setMe(r.user); setVisibility(r.workspace.inbox_visibility); })
       .catch(() => {});
@@ -175,6 +189,7 @@ function InboxContent() {
   // the same list as "All" and "Unassigned" can never return anything. Owners
   // keep the full set — they still see the whole workspace.
   const ownView = visibility === "private" && me?.role !== "owner";
+  const multiLine = lines.length > 1;
   const filterTabs = ownView
     ? [
         { value: "all" as Filter, label: "Yours", count: counts.all },
@@ -208,6 +223,29 @@ function InboxContent() {
                hairline → scrollable list (flex-1). No fixed heights, no horizontal scroll. */}
         <Card className="flex max-h-[76vh] flex-col gap-2 p-3">
           <TextInput value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search name or number…" aria-label="Search conversations" />
+          {/* Line filter — only exists once the workspace runs more than one WhatsApp
+              number. Drives the phone_number_id param, so list AND counts follow it. */}
+          {multiLine && (
+            <div role="group" aria-label="Filter by line" className="flex flex-wrap gap-1">
+              {[{ id: null as number | null, label: "All lines" }, ...lines.map((l) => ({ id: l.id as number | null, label: l.label }))].map((o) => {
+                const active = lineFilter === o.id;
+                return (
+                  <button
+                    key={o.id ?? "all"}
+                    aria-pressed={active}
+                    onClick={() => setLineFilter(o.id)}
+                    className={`springy readout inline-flex min-h-10 max-w-full items-center rounded-full border px-3 ${
+                      active
+                        ? "border-accent bg-accent-soft text-accent-strong"
+                        : "border-line text-ink-secondary hover:border-line-strong hover:text-ink"
+                    }`}
+                  >
+                    <span className="truncate">{o.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
           {/* SegmentedTabs-style contained group, sidebar-safe: full-width flex that wraps
               pills onto a second line inside the container (never overflows the Card), and a
               wrap-friendly radius — the shared component's rounded-full container breaks
@@ -255,6 +293,11 @@ function InboxContent() {
                         </div>
                         <div className="mt-1.5 flex items-center gap-2">
                           <Badge variant={statusChip[c.status].variant}>{statusChip[c.status].label}</Badge>
+                          {multiLine && c.phone_number && (
+                            <span className="readout max-w-24 shrink-0 truncate rounded-full border border-line px-1.5 py-0.5 leading-none text-ink-muted">
+                              {c.phone_number.label}
+                            </span>
+                          )}
                           <span className="readout min-w-0 truncate leading-none text-ink-muted">{c.assigned_user ? c.assigned_user.name.split(" ")[0] : "unassigned"}</span>
                         </div>
                       </div>
@@ -274,7 +317,7 @@ function InboxContent() {
         ) : !thread ? (
           <Card className="flex items-center justify-center"><p className="text-sm text-ink-muted">Opening conversation…</p></Card>
         ) : (
-          <ChatPane thread={thread} templates={templates} canned={canned} me={me} ownView={ownView} onAction={convoAction} onSent={() => { loadThread(); loadList(); }} toast={toast} />
+          <ChatPane thread={thread} templates={templates} canned={canned} me={me} ownView={ownView} showLine={multiLine} onAction={convoAction} onSent={() => { loadThread(); loadList(); }} toast={toast} />
         )}
       </div>
     </div>
@@ -283,9 +326,10 @@ function InboxContent() {
 
 // ── Chat pane ────────────────────────────────────────────────────────────────
 
-function ChatPane({ thread, templates, canned, me, ownView, onAction, onSent, toast }: {
+function ChatPane({ thread, templates, canned, me, ownView, showLine, onAction, onSent, toast }: {
   thread: Thread; templates: Template[]; canned: CannedReply[]; me: { id: number; name: string; role: UserRole } | null;
   ownView: boolean;
+  showLine: boolean;
   onAction: (path: string, body?: object) => Promise<void>; onSent: () => void; toast: ReturnType<typeof useToast>;
 }) {
   const { contact, conversation, messages } = thread;
@@ -472,6 +516,12 @@ function ChatPane({ thread, templates, canned, me, ownView, onAction, onSent, to
           the 24h window is closed (the API 422s outside the window — never bypassed);
           the approved-template path below stays live either way. */}
       <div className="border-t border-line px-4 py-3">
+        {/* Which line the reply leaves from — only worth saying once the workspace
+            runs more than one number. Guarded: an in-flight cached thread from
+            before the deploy may not carry phone_number yet. */}
+        {showLine && conversation.phone_number && (
+          <p className="readout mb-2 px-1 text-ink-muted">via {conversation.phone_number.label}</p>
+        )}
         <form onSubmit={(e) => { e.preventDefault(); sendReply(); }} className="relative">
           {cannedOpen && wl.open && (
             <div className="absolute bottom-full mb-2 w-full overflow-hidden rounded-2xl border border-line bg-card shadow-candy-lg">

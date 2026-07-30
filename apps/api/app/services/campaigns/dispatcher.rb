@@ -26,9 +26,12 @@ module Campaigns
       end
 
       audience = @campaign.audience.to_a
+      # Pin the sending line now: re-tagging lines mid-blast must not split one
+      # campaign across two sender numbers (sender consistency + evidence).
       @campaign.update!(
         status: "sending", started_at: Time.current, total_count: audience.size,
-        estimated_cost_cents: @campaign.estimate_cost_cents
+        estimated_cost_cents: @campaign.estimate_cost_cents,
+        phone_number: @campaign.workspace.campaign_phone_number
       )
 
       if audience.empty?

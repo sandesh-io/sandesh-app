@@ -2,6 +2,11 @@ class User < ApplicationRecord
   belongs_to :workspace
   has_many :notifications, dependent: :destroy
 
+  # A personal line whose owner leaves goes back to the team: demote to shared
+  # BEFORE the row deletes, so the FK nullify never strands a "personal" line
+  # with no assignee and inbound routing falls back to Inbox::Router cleanly.
+  before_destroy :demote_personal_lines
+
   has_secure_password
 
   ROLES = %w[owner member].freeze
@@ -47,5 +52,12 @@ class User < ApplicationRecord
 
   def enable!
     update!(disabled_at: nil)
+  end
+
+  private
+
+  def demote_personal_lines
+    PhoneNumber.where(assigned_user_id: id)
+               .update_all(purpose: "shared", assigned_user_id: nil, updated_at: Time.current)
   end
 end

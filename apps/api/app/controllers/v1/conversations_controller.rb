@@ -1,8 +1,13 @@
 module V1
   class ConversationsController < ApplicationController
-    # GET /v1/conversations?filter=all|mine|unassigned|open|resolved&q=
+    # GET /v1/conversations?filter=all|mine|unassigned|open|resolved&q=&phone_number_id=
     def index
-      scope = visible_conversations.includes(:contact, :assigned_user)
+      # The line filter narrows the whole surface — list AND tab counts — so the
+      # numbers above the list never contradict the rows underneath it.
+      base = visible_conversations
+      base = base.where(phone_number_id: params[:phone_number_id]) if params[:phone_number_id].present?
+
+      scope = base.includes(:contact, :assigned_user, :phone_number)
       scope = apply_filter(scope, params[:filter])
       if params[:q].present?
         ids = current_workspace.contacts.where("name ILIKE :q OR wa_id ILIKE :q", q: "%#{params[:q]}%").select(:id)
@@ -17,7 +22,7 @@ module V1
 
       render json: {
         conversations: convos.map { |c| summary(c, last_messages[[ c.contact_id, c.phone_number_id ]], unreads[c.id] || 0) },
-        counts: filter_counts
+        counts: filter_counts(base)
       }
     end
 
@@ -174,13 +179,13 @@ module V1
       end
     end
 
-    # Counts follow the same visibility gate as the list — an "all" tab that counted
-    # threads the member can't open would just contradict the list underneath it.
-    # One grouped query covers all five tabs: every bucket is a slice of
-    # (status × assignee), and the cardinality is statuses × members.
-    def filter_counts
+    # Counts follow the same visibility gate (and line filter) as the list — an
+    # "all" tab that counted threads the member can't open would just contradict
+    # the list underneath it. One grouped query covers all five tabs: every
+    # bucket is a slice of (status × assignee).
+    def filter_counts(base)
       counts = Hash.new(0)
-      visible_conversations.group(:status, :assigned_user_id).count.each do |(status, assigned_user_id), n|
+      base.group(:status, :assigned_user_id).count.each do |(status, assigned_user_id), n|
         counts[:all] += n
         if status == "resolved"
           counts[:resolved] += n
@@ -226,14 +231,22 @@ module V1
         status: convo.effective_status, assigned_user: convo.assigned_user&.slice(:id, :name),
         window_open: convo.window_open?, unread_count: unread,
         last_message_at: last&.created_at, last_message: last&.body,
-        last_direction: last&.direction, opt_in_status: convo.contact.opt_in_status
+        last_direction: last&.direction, opt_in_status: convo.contact.opt_in_status,
+        phone_number: line_json(convo.phone_number)
       }
     end
 
     def detail(convo)
       convo.as_json(only: %i[id status snooze_until assigned_user_id created_at])
            .merge(status: convo.effective_status, window_open: convo.window_open?,
-                  assigned_user: convo.assigned_user&.slice(:id, :name))
+                  assigned_user: convo.assigned_user&.slice(:id, :name),
+                  phone_number: line_json(convo.phone_number))
+    end
+
+    # Which line this thread lives on — the composer shows where a reply sends
+    # from, and rows carry a line chip once the workspace has more than one.
+    def line_json(line)
+      { id: line.id, label: line.label, purpose: line.purpose }
     end
 
     def contact_context(contact)

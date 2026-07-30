@@ -22,7 +22,7 @@ class WebhookProcessJob < ApplicationJob
         # presence guard matters: mock workspaces hold rows with a NULL meta id,
         # and find_by(meta_phone_number_id: nil) would happily "route" to one.
         meta_id = value.dig("metadata", "phone_number_id").to_s.presence
-        phone_number = meta_id && PhoneNumber.find_by(meta_phone_number_id: meta_id)
+        phone_number = meta_id && (PhoneNumber.find_by(meta_phone_number_id: meta_id) || adopt_env_line(meta_id))
         process_statuses(Array(value["statuses"]))
         if phone_number
           process_inbound(phone_number, value)
@@ -45,6 +45,29 @@ class WebhookProcessJob < ApplicationJob
   end
 
   private
+
+  # Self-heal for the documented single-business `.env` go-live: the workspace
+  # column is NULL, so the default row may never have learned its Meta id, and
+  # every inbound — including STOP replies — would be dropped as unroutable
+  # while campaigns keep sending (a functional-unsubscribe failure, not a
+  # cosmetic one). When the event's number is exactly the ENV-configured one
+  # and exactly one live workspace rides the ENV credentials, adopt the id onto
+  # its default row. Any ambiguity → refuse; never guess a tenant.
+  def adopt_env_line(meta_id)
+    return nil unless ENV["WHATSAPP_PHONE_NUMBER_ID"] == meta_id
+
+    candidates = Workspace.where(phone_number_id: nil, force_mock: false).limit(2).to_a
+    workspace = candidates.first
+    return nil unless candidates.one? && workspace.live?
+
+    line = workspace.default_phone_number
+    return nil unless line && line.meta_phone_number_id.nil?
+
+    line.update!(meta_phone_number_id: meta_id)
+    line
+  rescue ActiveRecord::RecordNotUnique
+    PhoneNumber.find_by(meta_phone_number_id: meta_id) # lost a benign race
+  end
 
   # Meta's template review verdicts: {event, message_template_id, reason}.
   # meta_template_id is Meta-globally unique, so the lookup is tenant-safe.

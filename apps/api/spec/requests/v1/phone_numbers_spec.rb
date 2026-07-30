@@ -1,0 +1,199 @@
+require "rails_helper"
+
+RSpec.describe "V1::PhoneNumbers" do
+  let(:owner) { create(:user) }
+  let(:workspace) { owner.workspace }
+  let(:member) { create(:user, workspace:, role: "member") }
+
+  describe "GET /v1/phone_numbers" do
+    it "is open to members and marks the default line" do
+      get "/v1/phone_numbers", headers: auth_headers(member)
+
+      expect(response).to have_http_status(:ok)
+      body = response.parsed_body
+      expect(body["phone_numbers"].sole).to include(
+        "id" => workspace.default_phone_number.id,
+        "default_line" => true,
+        "purpose" => "shared",
+        "thread_count" => 0
+      )
+      # No dedicated campaign line yet → campaigns leave from the default.
+      expect(body["campaign_phone_number_id"]).to eq(workspace.default_phone_number.id)
+    end
+
+    it "points campaign_phone_number_id at the dedicated campaign line once one exists" do
+      line = create(:phone_number, workspace:, purpose: "campaign")
+
+      get "/v1/phone_numbers", headers: auth_headers(member)
+
+      expect(response.parsed_body["campaign_phone_number_id"]).to eq(line.id)
+    end
+  end
+
+  describe "POST /v1/phone_numbers" do
+    it "is owner-only — a member cannot add a line" do
+      headers = auth_headers(member) # materialize the workspace (and its default line) first
+
+      expect {
+        post "/v1/phone_numbers", params: { meta_phone_number_id: "555002" }, headers:, as: :json
+      }.not_to change(PhoneNumber, :count)
+
+      expect(response).to have_http_status(:forbidden)
+    end
+
+    it "creates a shared line" do
+      expect {
+        post "/v1/phone_numbers",
+             params: { meta_phone_number_id: "555002", display_phone_number: "+61 400 222 333", display_name: "Support AU" },
+             headers: auth_headers(owner), as: :json
+      }.to change(workspace.phone_numbers, :count).by(1)
+
+      expect(response).to have_http_status(:created)
+      expect(response.parsed_body).to include(
+        "meta_phone_number_id" => "555002",
+        "purpose" => "shared",
+        "label" => "Support AU",
+        "default_line" => false
+      )
+    end
+
+    it "refuses a personal line without an assignee — that would be a black hole" do
+      post "/v1/phone_numbers", params: { purpose: "personal" }, headers: auth_headers(owner), as: :json
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to match(/required for a personal line/)
+    end
+
+    # Regression guard: an unscoped assigned_user_id would hand a line (and every
+    # thread on it) to another tenant's member.
+    it "404s an assignee from another workspace" do
+      headers = auth_headers(owner) # materialize the workspace (and its default line) first
+      outsider = create(:user)
+
+      expect {
+        post "/v1/phone_numbers", params: { purpose: "personal", assigned_user_id: outsider.id },
+             headers:, as: :json
+      }.not_to change(PhoneNumber, :count)
+
+      expect(response).to have_http_status(:not_found)
+    end
+
+    it "refuses a meta phone number id that is already connected" do
+      create(:phone_number, workspace:, meta_phone_number_id: "555002")
+
+      expect {
+        post "/v1/phone_numbers", params: { meta_phone_number_id: "555002" },
+             headers: auth_headers(owner), as: :json
+      }.not_to change(PhoneNumber, :count)
+
+      expect(response).to have_http_status(:unprocessable_entity)
+    end
+
+    # "Which line do campaigns leave from" must have exactly one answer — the DB
+    # partial unique index is the backstop.
+    it "allows only one campaign line per workspace" do
+      create(:phone_number, workspace:, purpose: "campaign")
+
+      expect {
+        post "/v1/phone_numbers", params: { purpose: "campaign" }, headers: auth_headers(owner), as: :json
+      }.not_to change(PhoneNumber, :count)
+
+      expect(response).to have_http_status(:unprocessable_entity)
+    end
+  end
+
+  describe "PATCH /v1/phone_numbers/:id" do
+    it "updates purpose and assignment" do
+      line = create(:phone_number, workspace:)
+
+      patch "/v1/phone_numbers/#{line.id}",
+            params: { purpose: "personal", assigned_user_id: member.id },
+            headers: auth_headers(owner), as: :json
+
+      expect(response).to have_http_status(:ok)
+      expect(line.reload).to have_attributes(purpose: "personal", assigned_user_id: member.id)
+      expect(response.parsed_body["assigned_user"]).to eq("id" => member.id, "name" => member.name)
+    end
+
+    it "syncs the workspace connection when the default line's meta id changes" do
+      default = workspace.default_phone_number
+
+      patch "/v1/phone_numbers/#{default.id}", params: { meta_phone_number_id: "555777" },
+            headers: auth_headers(owner), as: :json
+
+      expect(response).to have_http_status(:ok)
+      expect(default.reload.meta_phone_number_id).to eq("555777")
+      expect(workspace.reload.phone_number_id).to eq("555777")
+    end
+
+    it "refuses turning a second line into the campaign sender" do
+      create(:phone_number, workspace:, purpose: "campaign")
+      line = create(:phone_number, workspace:)
+
+      patch "/v1/phone_numbers/#{line.id}", params: { purpose: "campaign" },
+            headers: auth_headers(owner), as: :json
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(line.reload.purpose).to eq("shared")
+    end
+
+    it "404s another tenant's line" do
+      foreign = create(:phone_number)
+
+      patch "/v1/phone_numbers/#{foreign.id}", params: { display_name: "Mine now" },
+            headers: auth_headers(owner), as: :json
+
+      expect(response).to have_http_status(:not_found)
+      expect(foreign.reload.display_name).to be_nil
+    end
+  end
+
+  describe "DELETE /v1/phone_numbers/:id" do
+    it "is owner-only" do
+      line = create(:phone_number, workspace:)
+
+      delete "/v1/phone_numbers/#{line.id}", headers: auth_headers(member)
+
+      expect(response).to have_http_status(:forbidden)
+      expect(line.reload).to be_persisted
+    end
+
+    it "refuses the default line — it mirrors the workspace connection" do
+      default = workspace.default_phone_number
+
+      delete "/v1/phone_numbers/#{default.id}", headers: auth_headers(owner)
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to match(/default line/)
+      expect(default.reload).to be_persisted
+    end
+
+    it "refuses a line that still holds conversations" do
+      line = create(:phone_number, workspace:)
+      workspace.conversations.create!(contact: create(:contact, workspace:), phone_number: line)
+
+      delete "/v1/phone_numbers/#{line.id}", headers: auth_headers(owner)
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(line.reload).to be_persisted
+    end
+
+    it "removes an empty extra line" do
+      line = create(:phone_number, workspace:)
+
+      delete "/v1/phone_numbers/#{line.id}", headers: auth_headers(owner)
+
+      expect(response).to have_http_status(:no_content)
+      expect(PhoneNumber.exists?(line.id)).to be(false)
+    end
+  end
+
+  describe "POST /v1/phone_numbers/sync" do
+    it "422s on a mock workspace — there is no WABA to mirror" do
+      post "/v1/phone_numbers/sync", headers: auth_headers(owner)
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to match(/Add this workspace's own access token/)
+    end
+  end
+end

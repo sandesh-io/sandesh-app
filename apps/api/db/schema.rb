@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_07_30_120000) do
+ActiveRecord::Schema[8.1].define(version: 2026_07_30_150000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -35,7 +35,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_30_120000) do
     t.datetime "updated_at", null: false
     t.index ["email"], name: "index_admin_users_on_email", unique: true
     t.check_constraint "email::text = lower(email::text)", name: "admin_users_email_lower_check"
-    t.check_constraint "role::text = ANY (ARRAY['super_admin'::character varying::text, 'staff'::character varying::text])", name: "admin_users_role_check"
+    t.check_constraint "role::text = ANY (ARRAY['super_admin'::character varying, 'staff'::character varying]::text[])", name: "admin_users_role_check"
   end
 
   create_table "campaigns", force: :cascade do |t|
@@ -51,6 +51,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_30_120000) do
     t.bigint "message_template_id", null: false
     t.string "name", null: false
     t.datetime "paused_at"
+    t.bigint "phone_number_id"
     t.integer "read_count", default: 0, null: false
     t.integer "replied_count", default: 0, null: false
     t.datetime "scheduled_at"
@@ -63,6 +64,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_30_120000) do
     t.jsonb "variable_values", default: [], null: false
     t.bigint "workspace_id", null: false
     t.index ["message_template_id"], name: "index_campaigns_on_message_template_id"
+    t.index ["phone_number_id"], name: "index_campaigns_on_phone_number_id"
     t.index ["workspace_id", "scheduled_at"], name: "index_campaigns_on_workspace_id_and_scheduled_at", where: "(scheduled_at IS NOT NULL)"
     t.index ["workspace_id"], name: "index_campaigns_on_workspace_id"
     t.check_constraint "status::text = ANY (ARRAY['draft'::character varying::text, 'scheduled'::character varying::text, 'sending'::character varying::text, 'paused'::character varying::text, 'completed'::character varying::text, 'failed'::character varying::text, 'canceled'::character varying::text])", name: "campaigns_status_check"
@@ -288,7 +290,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_30_120000) do
     t.index ["wa_message_id"], name: "index_message_reactions_on_wa_message_id", unique: true, where: "(wa_message_id IS NOT NULL)"
     t.index ["workspace_id"], name: "index_message_reactions_on_workspace_id"
     t.check_constraint "(actor::text = 'agent'::text) = (user_id IS NOT NULL)", name: "message_reactions_actor_user_check"
-    t.check_constraint "actor::text = ANY (ARRAY['agent'::character varying::text, 'contact'::character varying::text])", name: "message_reactions_actor_check"
+    t.check_constraint "actor::text = ANY (ARRAY['agent'::character varying, 'contact'::character varying]::text[])", name: "message_reactions_actor_check"
   end
 
   create_table "message_templates", force: :cascade do |t|
@@ -364,13 +366,20 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_30_120000) do
   end
 
   create_table "phone_numbers", force: :cascade do |t|
+    t.bigint "assigned_user_id"
     t.datetime "created_at", null: false
+    t.string "display_name"
     t.string "display_phone_number"
     t.string "meta_phone_number_id"
+    t.string "purpose", default: "shared", null: false
+    t.string "quality_rating"
     t.datetime "updated_at", null: false
     t.bigint "workspace_id", null: false
+    t.index ["assigned_user_id"], name: "index_phone_numbers_on_assigned_user_id"
     t.index ["meta_phone_number_id"], name: "index_phone_numbers_on_meta_phone_number_id", unique: true, where: "(meta_phone_number_id IS NOT NULL)"
     t.index ["workspace_id"], name: "index_phone_numbers_on_workspace_id"
+    t.index ["workspace_id"], name: "index_phone_numbers_one_campaign_line", unique: true, where: "((purpose)::text = 'campaign'::text)"
+    t.check_constraint "purpose::text = ANY (ARRAY['shared'::character varying, 'personal'::character varying, 'campaign'::character varying]::text[])", name: "phone_numbers_purpose_check"
   end
 
   create_table "segments", force: :cascade do |t|
@@ -430,13 +439,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_30_120000) do
     t.datetime "updated_at", null: false
     t.string "waba_id"
     t.index ["phone_number_id"], name: "index_workspaces_on_phone_number_id", unique: true, where: "(phone_number_id IS NOT NULL)"
-    t.check_constraint "inbox_visibility::text = ANY (ARRAY['shared'::character varying::text, 'private'::character varying::text])", name: "workspaces_inbox_visibility_check"
+    t.check_constraint "inbox_visibility::text = ANY (ARRAY['shared'::character varying, 'private'::character varying]::text[])", name: "workspaces_inbox_visibility_check"
     t.check_constraint "mode::text = ANY (ARRAY['mock'::character varying::text, 'live'::character varying::text])", name: "workspaces_mode_check"
     t.check_constraint "quality_rating::text = ANY (ARRAY['GREEN'::character varying::text, 'YELLOW'::character varying::text, 'RED'::character varying::text])", name: "workspaces_quality_check"
   end
 
   add_foreign_key "admin_audit_logs", "admin_users"
   add_foreign_key "campaigns", "message_templates"
+  add_foreign_key "campaigns", "phone_numbers"
   add_foreign_key "campaigns", "workspaces"
   add_foreign_key "canned_replies", "workspaces"
   add_foreign_key "consent_events", "contacts"
@@ -460,6 +470,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_30_120000) do
   add_foreign_key "messages", "workspaces"
   add_foreign_key "notifications", "users"
   add_foreign_key "notifications", "workspaces"
+  add_foreign_key "phone_numbers", "users", column: "assigned_user_id", on_delete: :nullify
   add_foreign_key "phone_numbers", "workspaces"
   add_foreign_key "segments", "workspaces"
   add_foreign_key "users", "workspaces", on_delete: :cascade
