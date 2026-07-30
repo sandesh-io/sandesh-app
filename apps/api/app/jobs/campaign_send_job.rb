@@ -35,7 +35,9 @@ class CampaignSendJob < ApplicationJob
     end
 
     template = campaign.message_template
-    line = campaign.workspace.default_phone_number
+    # The line pinned at dispatch; resolve live for campaigns launched before
+    # pinning existed.
+    line = campaign.phone_number || campaign.workspace.campaign_phone_number
     result = Whatsapp::Client.for(line).send_template(
       contact:, template:, values: campaign.variable_values
     )

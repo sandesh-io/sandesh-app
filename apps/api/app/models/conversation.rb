@@ -73,11 +73,15 @@ class Conversation < ApplicationRecord
   private
 
   def assign_single_number_defaults
-    default_line = workspace&.default_phone_number
-    self.phone_number ||= default_line
-    # Seed only on the default line: a thread opened on another line must not
-    # inherit a window the customer earned elsewhere.
-    self.last_inbound_at ||= contact&.last_inbound_at if phone_number == default_line
+    self.phone_number ||= workspace&.default_phone_number
+    # Seed the window from the contact ONLY while the workspace is
+    # single-number — exactly then the contact-level anchor IS this line's
+    # anchor (covers a thread opened after a reaction-only window). With more
+    # lines the contact anchor may carry another line's window; inheriting it
+    # would unlock free-form where Meta's timer never started (131047).
+    if last_inbound_at.nil? && workspace && !workspace.phone_numbers.where.not(id: phone_number_id).exists?
+      self.last_inbound_at = contact&.last_inbound_at
+    end
   end
 
   def phone_number_belongs_to_workspace

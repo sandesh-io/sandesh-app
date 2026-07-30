@@ -288,6 +288,38 @@ export interface InvitePreview {
   invited_by?: string | null;
 }
 
+/**
+ * What a WhatsApp line is for. "shared" = the team inbox; "personal" = every
+ * conversation on the line auto-assigns to one member; "campaign" = marketing
+ * sends leave from it so conversational lines keep their quality rating.
+ */
+export type PhoneNumberPurpose = "shared" | "personal" | "campaign";
+
+export interface PhoneNumber {
+  id: number;
+  meta_phone_number_id: string | null;
+  display_phone_number: string | null;
+  display_name: string | null;
+  label: string;
+  purpose: PhoneNumberPurpose;
+  assigned_user: Assignee | null;
+  default_line: boolean;
+  thread_count: number;
+  created_at: string;
+}
+
+export interface PhoneNumbersResponse {
+  phone_numbers: PhoneNumber[];
+  campaign_phone_number_id: number | null;
+}
+
+/** The line a conversation lives on — every row and detail carries it. */
+export interface ConversationLine {
+  id: number;
+  label: string;
+  purpose: PhoneNumberPurpose;
+}
+
 export interface Conversation {
   id: number;
   contact_id: number;
@@ -301,6 +333,7 @@ export interface Conversation {
   last_message_at: string | null;
   last_message: string | null;
   last_direction: "inbound" | "outbound" | null;
+  phone_number: ConversationLine;
 }
 
 export interface ConversationCounts {

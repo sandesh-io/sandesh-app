@@ -23,6 +23,9 @@ Rails.application.routes.draw do
       collection { post :read_all }
     end
     post "connection/verify", to: "connection#verify"
+    resources :phone_numbers, only: %i[index create update destroy] do
+      collection { post :sync }
+    end
 
     resources :contacts, only: %i[index show create update destroy] do
       collection do

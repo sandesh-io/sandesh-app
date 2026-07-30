@@ -1,6 +1,8 @@
 class Campaign < ApplicationRecord
   belongs_to :workspace
   belongs_to :message_template
+  # Pinned at dispatch: the line this blast leaves from (Campaigns::Dispatcher).
+  belongs_to :phone_number, optional: true
   has_many :messages, dependent: :nullify
 
   STATUSES = %w[draft scheduled sending paused completed failed canceled].freeze

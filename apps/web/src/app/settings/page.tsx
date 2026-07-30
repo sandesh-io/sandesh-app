@@ -8,6 +8,7 @@ import {
   Button,
   Card,
   ConfirmDialog,
+  EmptyState,
   ErrorRetry,
   Field,
   Modal,
@@ -19,16 +20,29 @@ import {
   TextInput,
   useToast,
 } from "@/components/ui";
-import { Account, AutoReplyRule, ConnectionResult, InboxVisibility, PendingInvite, Settings, TeamMember, WorkspaceInfo } from "@/lib/types";
+import {
+  Account,
+  AutoReplyRule,
+  ConnectionResult,
+  InboxVisibility,
+  PendingInvite,
+  PhoneNumber,
+  PhoneNumberPurpose,
+  PhoneNumbersResponse,
+  Settings,
+  TeamMember,
+  WorkspaceInfo,
+} from "@/lib/types";
 
 /* ─── section registry ──────────────────────────────────────────────────── */
 
-type SectionId = "account" | "workspace" | "whatsapp" | "automation" | "team" | "danger";
+type SectionId = "account" | "workspace" | "whatsapp" | "numbers" | "automation" | "team" | "danger";
 
 const SECTIONS: { id: SectionId; label: string; blurb: string; danger?: boolean }[] = [
   { id: "account", label: "Account", blurb: "Your name, sign-in email and password." },
   { id: "workspace", label: "Workspace", blurb: "The business identity behind this account." },
   { id: "whatsapp", label: "WhatsApp", blurb: "Your connection to the WhatsApp Business Platform." },
+  { id: "numbers", label: "Numbers", blurb: "The WhatsApp lines this workspace sends and receives on." },
   { id: "automation", label: "Automation", blurb: "Auto-reply to incoming customer messages." },
   { id: "team", label: "Team", blurb: "People who can sign into this workspace." },
   { id: "danger", label: "Danger zone", blurb: "Irreversible actions for this workspace.", danger: true },
@@ -113,6 +127,7 @@ export default function SettingsPage() {
           {active === "account" && <AccountSection account={account} onUpdated={setAccount} />}
           {active === "workspace" && <WorkspaceSection role={account.role} />}
           {active === "whatsapp" && <WhatsappSection settings={settings} onSaved={setSettings} />}
+          {active === "numbers" && <NumbersSection role={account.role} />}
           {active === "automation" && <AutomationSection settings={settings} onSaved={setSettings} />}
           {active === "team" && <TeamSection role={account.role} />}
           {active === "danger" && <DangerSection role={account.role} />}
@@ -691,6 +706,390 @@ const GO_LIVE_STEPS: React.ReactNode[] = [
   <>Sync your approved templates from Meta on the Templates page, or submit new ones for review.</>,
   <>Send a small test campaign to opted-in contacts and watch the delivery receipts flow in.</>,
 ];
+
+/* ─── Numbers (WhatsApp lines) ──────────────────────────────────────────── */
+
+const PURPOSE_LABEL: Record<PhoneNumberPurpose, string> = {
+  shared: "Shared",
+  personal: "Personal",
+  campaign: "Campaign",
+};
+
+const PURPOSE_BADGE: Record<PhoneNumberPurpose, "default" | "info" | "accent"> = {
+  shared: "default",
+  personal: "info",
+  campaign: "accent",
+};
+
+const PURPOSE_EXPLAINER: Record<PhoneNumberPurpose, string> = {
+  shared: "A team inbox — anyone on the team can pick up conversations on this line.",
+  personal: "Every conversation on this line auto-assigns to that member, like a direct line.",
+  campaign: "Marketing sends leave from this line, so your conversational lines keep their quality rating. Severe or repeated violations can still affect the whole WhatsApp Business Account.",
+};
+
+function NumbersSection({ role }: { role: Account["role"] }) {
+  const toast = useToast();
+  const isOwner = role === "owner";
+
+  const [data, setData] = useState<PhoneNumbersResponse | null>(null);
+  const [members, setMembers] = useState<TeamMember[]>([]);
+  const [error, setError] = useState<string | null>(null);
+
+  const [modal, setModal] = useState<{ mode: "add" } | { mode: "edit"; line: PhoneNumber } | null>(null);
+  const [remove, setRemove] = useState<PhoneNumber | null>(null);
+  const [removing, setRemoving] = useState(false);
+
+  const [syncing, setSyncing] = useState(false);
+  const [syncNote, setSyncNote] = useState<{ ok: boolean; text: string; skipped: string[] } | null>(null);
+
+  const load = useCallback(() => {
+    setError(null);
+    Promise.all([api<PhoneNumbersResponse>("/v1/phone_numbers"), api<TeamMember[]>("/v1/team")])
+      .then(([d, m]) => {
+        setData(d);
+        setMembers(m);
+      })
+      .catch((e) => setError(e instanceof Error ? e.message : "Couldn't load your numbers."));
+  }, []);
+  useEffect(load, [load]);
+
+  async function confirmRemove() {
+    if (!remove) return;
+    setRemoving(true);
+    try {
+      await api(`/v1/phone_numbers/${remove.id}`, { method: "DELETE" });
+      toast.show("success", `${remove.label} disconnected.`);
+      setRemove(null);
+      load();
+    } catch (e) {
+      // The API refuses to drop the default line or one with message history —
+      // its copy explains which, so show it verbatim.
+      toast.show("error", e instanceof Error ? e.message : "Couldn't disconnect the number.");
+      setRemove(null);
+    } finally {
+      setRemoving(false);
+    }
+  }
+
+  async function sync() {
+    setSyncing(true);
+    setSyncNote(null);
+    try {
+      const r = await api<{ synced: number; skipped: string[] }>("/v1/phone_numbers/sync", { method: "POST" });
+      setSyncNote({
+        ok: true,
+        text:
+          r.synced === 0
+            ? "Already up to date — no new numbers on your WhatsApp Business Account."
+            : `Synced ${r.synced} ${r.synced === 1 ? "number" : "numbers"} from your WhatsApp Business Account.`,
+        skipped: r.skipped,
+      });
+      load();
+    } catch (e) {
+      setSyncNote({ ok: false, text: e instanceof Error ? e.message : "Couldn't sync numbers.", skipped: [] });
+    } finally {
+      setSyncing(false);
+    }
+  }
+
+  if (error) return <ErrorRetry message={error} onRetry={load} />;
+  if (!data) {
+    return (
+      <Card>
+        <Skeleton className="h-6 w-40" />
+        <div className="mt-4 space-y-2" role="status" aria-label="Loading numbers">
+          {[0, 1].map((i) => (
+            <Skeleton key={i} className="h-16 w-full" />
+          ))}
+        </div>
+      </Card>
+    );
+  }
+
+  const lines = data.phone_numbers;
+  const single = lines.length <= 1;
+
+  return (
+    <div className="space-y-6">
+      <Card>
+        <div className="mb-5 flex flex-wrap items-start justify-between gap-4">
+          <SectionHeading
+            title="Numbers"
+            description={
+              single
+                ? "The WhatsApp number your customers message. Add a second line to split team, personal and campaign traffic."
+                : "The WhatsApp lines this workspace runs on. Each conversation lives on exactly one line; campaigns leave from the campaign line if you set one."
+            }
+          />
+          {isOwner && (
+            <div className="flex shrink-0 items-center gap-2">
+              <Button variant="secondary" onClick={sync} loading={syncing}>
+                Sync from Meta
+              </Button>
+              <Button variant="primary" onClick={() => setModal({ mode: "add" })}>
+                Add number
+              </Button>
+            </div>
+          )}
+        </div>
+
+        {syncNote && (
+          <div
+            role={syncNote.ok ? "status" : "alert"}
+            className={`mb-4 rounded-2xl px-4 py-3 text-sm ${syncNote.ok ? "bg-success-soft text-success" : "bg-danger-soft text-danger"}`}
+          >
+            {syncNote.text}
+            {syncNote.skipped.length > 0 && (
+              <ul className="mt-1 list-disc pl-5 text-xs">
+                {syncNote.skipped.map((s, i) => (
+                  <li key={i}>{s}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+
+        {lines.length === 0 ? (
+          <EmptyState
+            title="No numbers connected"
+            description="Connect the WhatsApp number your customers message — or pull the ones already registered to your WhatsApp Business Account."
+            action={
+              isOwner ? (
+                <Button variant="primary" onClick={() => setModal({ mode: "add" })}>
+                  Add number
+                </Button>
+              ) : undefined
+            }
+          />
+        ) : (
+          <ul className="divide-y divide-line">
+            {lines.map((n) => (
+              <LineRow
+                key={n.id}
+                line={n}
+                isOwner={isOwner}
+                onEdit={() => setModal({ mode: "edit", line: n })}
+                onRemove={() => setRemove(n)}
+              />
+            ))}
+          </ul>
+        )}
+
+        <p className="mt-5 border-t border-line pt-4 text-xs leading-relaxed text-ink-muted">
+          A WhatsApp Business Account starts with 2 registered numbers and can hold up to 20 once the business is verified.
+        </p>
+        {!isOwner && <p className="mt-1 text-xs text-ink-muted">Only the workspace owner can add or change numbers.</p>}
+      </Card>
+
+      {!single && (
+        <Card>
+          <SectionHeading title="What each purpose means" description="A line's purpose decides how conversations on it are routed and what sends from it." />
+          <dl className="space-y-3">
+            {(Object.keys(PURPOSE_EXPLAINER) as PhoneNumberPurpose[]).map((p) => (
+              <div key={p} className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                <dt className="shrink-0">
+                  <Badge variant={PURPOSE_BADGE[p]}>{PURPOSE_LABEL[p]}</Badge>
+                </dt>
+                <dd className="min-w-0 flex-1 text-sm leading-relaxed text-ink-secondary">{PURPOSE_EXPLAINER[p]}</dd>
+              </div>
+            ))}
+          </dl>
+        </Card>
+      )}
+
+      <LineModal
+        key={modal ? (modal.mode === "edit" ? `edit-${modal.line.id}` : "add") : "closed"}
+        open={!!modal}
+        editing={modal?.mode === "edit" ? modal.line : null}
+        members={members}
+        onClose={() => setModal(null)}
+        onSaved={() => {
+          setModal(null);
+          load();
+        }}
+      />
+
+      <ConfirmDialog
+        open={!!remove}
+        onClose={() => setRemove(null)}
+        onConfirm={confirmRemove}
+        loading={removing}
+        title="Disconnect number?"
+        confirmLabel="Disconnect"
+        message={
+          <>
+            <span className="font-semibold text-ink">{remove?.label}</span> will be removed from this workspace. The number stays registered to
+            your WhatsApp Business Account — you can add it back later. Lines that already carry conversations can&apos;t be removed.
+          </>
+        }
+      />
+    </div>
+  );
+}
+
+function LineRow({ line, isOwner, onEdit, onRemove }: { line: PhoneNumber; isOwner: boolean; onEdit: () => void; onRemove: () => void }) {
+  return (
+    <li className="flex flex-wrap items-center gap-x-4 gap-y-2 py-3.5">
+      <div className="min-w-0 flex-1 basis-52">
+        <p className="flex flex-wrap items-center gap-2 font-semibold text-ink">
+          <span className="truncate">{line.label}</span>
+          {line.default_line && <Badge>Default</Badge>}
+        </p>
+        <p className="tabular mt-0.5 font-mono text-xs text-ink-muted">
+          {line.display_phone_number || (line.meta_phone_number_id ? `ID ${line.meta_phone_number_id}` : "No number on record")}
+        </p>
+      </div>
+
+      <div className="flex shrink-0 flex-wrap items-center gap-2">
+        <Badge variant={PURPOSE_BADGE[line.purpose]}>{PURPOSE_LABEL[line.purpose]}</Badge>
+        {line.purpose === "personal" && (
+          <span className="max-w-40 truncate text-sm text-ink-secondary">{line.assigned_user ? line.assigned_user.name : "Unassigned"}</span>
+        )}
+        <span className="tabular font-mono text-xs text-ink-muted">
+          {line.thread_count} {line.thread_count === 1 ? "thread" : "threads"}
+        </span>
+      </div>
+
+      {isOwner && (
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            onClick={onEdit}
+            className="readout min-h-[36px] rounded-full px-3 text-ink-muted transition-colors duration-150 hover:bg-hovered hover:text-ink"
+            aria-label={`Edit ${line.label}`}
+          >
+            Edit
+          </button>
+          {!line.default_line && (
+            <button
+              onClick={onRemove}
+              className="readout min-h-[36px] rounded-full px-3 text-ink-muted transition-colors duration-150 hover:bg-hovered hover:text-danger"
+              aria-label={`Disconnect ${line.label}`}
+            >
+              Remove
+            </button>
+          )}
+        </div>
+      )}
+    </li>
+  );
+}
+
+function LineModal({
+  open,
+  editing,
+  members,
+  onClose,
+  onSaved,
+}: {
+  open: boolean;
+  editing: PhoneNumber | null;
+  members: TeamMember[];
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const toast = useToast();
+  const [metaId, setMetaId] = useState(editing?.meta_phone_number_id ?? "");
+  const [displayPhone, setDisplayPhone] = useState(editing?.display_phone_number ?? "");
+  const [displayName, setDisplayName] = useState(editing?.display_name ?? "");
+  const [purpose, setPurpose] = useState<PhoneNumberPurpose>(editing?.purpose ?? "shared");
+  const [assigneeId, setAssigneeId] = useState(editing?.assigned_user ? String(editing.assigned_user.id) : "");
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    if (!editing && !metaId.trim()) return setError("Enter the phone number ID from Meta.");
+    if (purpose === "personal" && !assigneeId) return setError("A personal line needs a team member to receive its conversations.");
+    setSubmitting(true);
+    try {
+      const body: Record<string, unknown> = {
+        display_phone_number: displayPhone.trim(),
+        display_name: displayName.trim(),
+        purpose,
+        assigned_user_id: purpose === "personal" ? Number(assigneeId) : null,
+      };
+      if (!editing) body.meta_phone_number_id = metaId.trim();
+      await api<PhoneNumber>(editing ? `/v1/phone_numbers/${editing.id}` : "/v1/phone_numbers", {
+        method: editing ? "PATCH" : "POST",
+        body: JSON.stringify(body),
+      });
+      toast.show("success", editing ? "Line updated." : "Number added.");
+      onSaved();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Couldn't save the number.");
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title={editing ? `Edit ${editing.label}` : "Add a number"}
+      description={
+        editing
+          ? "Change what this line is for and how it appears to your team."
+          : "Connect a number that's already registered to your WhatsApp Business Account — Sandesh links to it, it doesn't provision new numbers."
+      }
+    >
+      <form onSubmit={submit} className="space-y-4">
+        {!editing && (
+          <Field label="Phone number ID" hint="From Meta's WhatsApp Manager — the ID of a number already registered to your account. Or use Sync from Meta to pull them all.">
+            <TextInput
+              value={metaId}
+              onChange={(e) => setMetaId(e.target.value)}
+              className="font-mono"
+              autoComplete="off"
+              spellCheck={false}
+              autoFocus
+            />
+          </Field>
+        )}
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Display number" hint="Optional — shown to your team, e.g. +61 480 123 456.">
+            <TextInput value={displayPhone} onChange={(e) => setDisplayPhone(e.target.value)} className="font-mono" autoComplete="off" spellCheck={false} />
+          </Field>
+          <Field label="Display name" hint="Optional — a friendly label like “Support” or “Sales”.">
+            <TextInput value={displayName} onChange={(e) => setDisplayName(e.target.value)} autoComplete="off" />
+          </Field>
+        </div>
+        <Field label="Purpose" hint={PURPOSE_EXPLAINER[purpose]}>
+          <Select value={purpose} onChange={(e) => setPurpose(e.target.value as PhoneNumberPurpose)}>
+            <option value="shared">Shared — team inbox</option>
+            <option value="personal">Personal — one member&apos;s line</option>
+            <option value="campaign">Campaign — marketing sends</option>
+          </Select>
+        </Field>
+        {purpose === "personal" && (
+          <Field label="Assigned to" hint="Every conversation on this line lands with them.">
+            <Select value={assigneeId} onChange={(e) => setAssigneeId(e.target.value)}>
+              <option value="">Choose a team member…</option>
+              {members.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        )}
+        {error && (
+          <p role="alert" className="rounded-2xl bg-danger-soft px-3 py-2 text-sm font-medium text-danger">
+            {error}
+          </p>
+        )}
+        <div className="flex justify-end gap-2 pt-2">
+          <Button type="button" variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" variant="primary" loading={submitting}>
+            {editing ? "Save line" : "Add number"}
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
 
 /* ─── Automation (auto-reply) ───────────────────────────────────────────── */
 

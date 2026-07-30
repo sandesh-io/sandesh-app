@@ -17,6 +17,19 @@ RSpec.describe CampaignSendJob do
     expect(campaign.reload).to have_attributes(sent_count: 1, status: "completed")
   end
 
+  # Quality-rating isolation: a bad blast must collect blocks on the dedicated
+  # campaign line, never on a line live conversations depend on.
+  it "sends from the dedicated campaign line when one exists, not the default" do
+    campaign_line = create(:phone_number, workspace:, purpose: "campaign")
+
+    described_class.perform_now(campaign.id, contact.id)
+
+    message = campaign.messages.sole
+    expect(message.phone_number).to eq(campaign_line)
+    expect(message.phone_number).not_to eq(workspace.default_phone_number)
+    expect(message.status).to eq("sent")
+  end
+
   it "is idempotent — a retry does not send twice" do
     described_class.perform_now(campaign.id, contact.id)
     expect { described_class.perform_now(campaign.id, contact.id) }.not_to change(Message, :count)

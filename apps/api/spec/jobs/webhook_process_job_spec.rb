@@ -487,6 +487,37 @@ RSpec.describe WebhookProcessJob do
       expect(convo.window_open?).to be(true)
     end
 
+    # The documented single-business `.env` go-live: workspace column NULL, so the
+    # default row never learned its Meta id. A STOP arriving there must still be
+    # routed (self-heal adoption) — dropping an unsubscribe is a legal failure.
+    it "adopts the ENV-configured number onto the lone live workspace so a STOP is honoured" do
+      env_workspace = create(:workspace, access_token: "env-era-token") # no phone_number_id column
+      contact = create(:contact, workspace: env_workspace, wa_id: "6141000777")
+
+      with_env("WHATSAPP_PHONE_NUMBER_ID" => "PNENV") do
+        payload = inbound_payload(from: "6141000777", body: "STOP")
+        payload["entry"][0]["changes"][0]["value"]["metadata"] = { "phone_number_id" => "PNENV" }
+        described_class.perform_now(WebhookEvent.ingest!(dedupe_key: SecureRandom.hex, payload:).id)
+      end
+
+      expect(env_workspace.default_phone_number.reload.meta_phone_number_id).to eq("PNENV")
+      expect(contact.reload.opt_in_status).to eq("opted_out")
+    end
+
+    it "refuses ENV adoption when more than one workspace could match — never guess a tenant" do
+      two = [ create(:workspace, access_token: "t1"), create(:workspace, access_token: "t2") ]
+      contact = create(:contact, workspace: two.first, wa_id: "6141000778")
+
+      with_env("WHATSAPP_PHONE_NUMBER_ID" => "PNENV2") do
+        payload = inbound_payload(from: "6141000778", body: "STOP")
+        payload["entry"][0]["changes"][0]["value"]["metadata"] = { "phone_number_id" => "PNENV2" }
+        described_class.perform_now(WebhookEvent.ingest!(dedupe_key: SecureRandom.hex, payload:).id)
+      end
+
+      expect(PhoneNumber.find_by(meta_phone_number_id: "PNENV2")).to be_nil
+      expect(contact.reload.opt_in_status).not_to eq("opted_out")
+    end
+
     # Latent-misroute regression: unconnected workspaces hold a phone_numbers row
     # with a NULL meta id. An event whose metadata carries no phone_number_id must
     # be recorded as unroutable — never "matched" to one of those NULL rows.
