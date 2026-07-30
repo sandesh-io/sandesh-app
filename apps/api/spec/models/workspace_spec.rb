@@ -1,6 +1,56 @@
 require "rails_helper"
 
 RSpec.describe Workspace do
+  describe "default phone number sync" do
+    it "creates the default row on create, mirroring the legacy columns" do
+      ws = create(:workspace, :live, business_phone_number: "+61 400 000 001")
+
+      expect(ws.default_phone_number).to have_attributes(
+        meta_phone_number_id: ws.phone_number_id,
+        display_phone_number: "+61 400 000 001"
+      )
+    end
+
+    it "keeps the row in sync when the connection settings change" do
+      ws = create(:workspace)
+      expect(ws.default_phone_number.meta_phone_number_id).to be_nil
+
+      ws.update!(phone_number_id: "555777")
+      expect(ws.default_phone_number.meta_phone_number_id).to eq("555777")
+    end
+
+    it "self-heals a missing default row instead of returning nil" do
+      ws = create(:workspace)
+      ws.phone_numbers.delete_all
+
+      expect(ws.reload.default_phone_number).to be_present
+    end
+
+    # Go-live safety: windows earned on the old (often simulated) line have no
+    # counterpart at Meta — a free-form send into one would 131047.
+    it "clears the line's conversation windows when re-pointed at a different Meta number" do
+      ws = create(:workspace)
+      contact = create(:contact, workspace: ws, last_inbound_at: 1.hour.ago)
+      convo = ws.conversations.create!(contact:)
+      expect(convo.window_open?).to be(true)
+
+      ws.update!(phone_number_id: "PN-REAL")
+
+      expect(convo.reload.window_open?).to be(false)
+      expect(convo.last_inbound_at).to be_nil
+    end
+
+    it "leaves windows alone when only the display number changes" do
+      ws = create(:workspace)
+      contact = create(:contact, workspace: ws, last_inbound_at: 1.hour.ago)
+      convo = ws.conversations.create!(contact:)
+
+      ws.update!(business_phone_number: "+61 400 111 222")
+
+      expect(convo.reload.window_open?).to be(true)
+    end
+  end
+
   describe "#live?" do
     it "is mock until credentials resolve" do
       expect(create(:workspace).live?).to be(false)

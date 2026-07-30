@@ -12,11 +12,11 @@ module V1
       convos = scope.by_activity.limit(200).to_a
       # Two batch lookups instead of two queries per row: at 200 conversations the
       # per-row version was ~400 queries and loaded every message of every contact.
-      last_messages = last_message_by_contact(convos.map(&:contact_id))
+      last_messages = last_message_by_thread(convos)
       unreads = unread_counts(convos)
 
       render json: {
-        conversations: convos.map { |c| summary(c, last_messages[c.contact_id], unreads[c.id] || 0) },
+        conversations: convos.map { |c| summary(c, last_messages[[ c.contact_id, c.phone_number_id ]], unreads[c.id] || 0) },
         counts: filter_counts
       }
     end
@@ -27,11 +27,13 @@ module V1
     def create
       contact = current_workspace.contacts.find(params[:contact_id])
       # create_or_find_by!: two simultaneous "Message this person" clicks race the
-      # unique (workspace_id, contact_id) index — this absorbs the collision. The
-      # block runs on the create path only, so opening a brand-new thread in a
+      # unique (phone_number_id, contact_id) index — this absorbs the collision.
+      # The block runs on the create path only, so opening a brand-new thread in a
       # private inbox claims it (an unowned row would be invisible to the very
       # person who just opened it) while an existing thread keeps its owner.
-      convo = current_workspace.conversations.create_or_find_by!(contact_id: contact.id) do |c|
+      convo = current_workspace.conversations.create_or_find_by!(
+        contact_id: contact.id, phone_number: current_workspace.default_phone_number
+      ) do |c|
         c.assigned_user_id = current_user.id if current_workspace.private_inbox?
       end
       # Found, not created, and it belongs to a teammate: reusing it here would
@@ -56,15 +58,17 @@ module V1
     def reply
       convo = find_convo
       contact = convo.contact
-      unless contact.window_open?
+      # Gate on THIS thread's window: Meta runs the 24h timer per (business
+      # number, customer) pair, so the conversation — not the contact — owns it.
+      unless convo.window_open?
         return render json: { error: "24-hour window is closed. Send an approved template instead." }, status: :unprocessable_entity
       end
       body = params[:body].to_s.strip
       return render json: { error: "Message can't be empty." }, status: :unprocessable_entity if body.empty?
 
-      result = Whatsapp::Client.for(current_workspace).send_text(contact:, body:)
+      result = Whatsapp::Client.for(convo.phone_number).send_text(contact:, body:)
       message = current_workspace.messages.create!(
-        contact:, direction: "outbound", body:,
+        contact:, phone_number: convo.phone_number, direction: "outbound", body:,
         status: result.ok? ? "sent" : "failed", wa_message_id: result.wa_message_id, error_message: result.error
       )
       # Mock mode has no Meta webhooks, so nothing else would ever move this off
@@ -87,9 +91,10 @@ module V1
       end
 
       values = Array(params[:variable_values]).map(&:to_s)
-      result = Whatsapp::Client.for(current_workspace).send_template(contact:, template:, values:)
+      result = Whatsapp::Client.for(convo.phone_number).send_template(contact:, template:, values:)
       message = current_workspace.messages.create!(
-        contact:, direction: "outbound", body: template.render(values, contact.name),
+        contact:, phone_number: convo.phone_number,
+        direction: "outbound", body: template.render(values, contact.name),
         status: result.ok? ? "sent" : "failed", wa_message_id: result.wa_message_id, error_message: result.error
       )
       MockLifecycleJob.perform_later(message.id) if result.ok? && !current_workspace.live?
@@ -188,14 +193,17 @@ module V1
       %i[all mine unassigned open resolved].index_with { |key| counts[key] }
     end
 
-    # One row per contact via DISTINCT ON, riding index_messages_on_contact_id_and_created_at.
-    def last_message_by_contact(contact_ids)
-      return {} if contact_ids.empty?
+    # One row per (contact, line) via DISTINCT ON, riding
+    # index_messages_on_contact_id_and_created_at. Keyed pairwise so a row's
+    # preview always comes from ITS thread — a contact with threads on two lines
+    # must never show one line's message on the other's row.
+    def last_message_by_thread(convos)
+      return {} if convos.empty?
 
-      Message.where(contact_id: contact_ids)
-             .select("DISTINCT ON (contact_id) id, contact_id, body, direction, created_at")
-             .order("contact_id, created_at DESC, id DESC")
-             .index_by(&:contact_id)
+      Message.where(contact_id: convos.map(&:contact_id), phone_number_id: convos.map(&:phone_number_id).uniq)
+             .select("DISTINCT ON (contact_id, phone_number_id) id, contact_id, phone_number_id, body, direction, created_at")
+             .order("contact_id, phone_number_id, created_at DESC, id DESC")
+             .index_by { |m| [ m.contact_id, m.phone_number_id ] }
     end
 
     # Unread means "inbound since this conversation's own agent_read_at", so the
@@ -205,7 +213,8 @@ module V1
       return {} if convos.empty?
 
       Conversation.where(id: convos.map(&:id))
-                  .joins("JOIN messages ON messages.contact_id = conversations.contact_id")
+                  .joins("JOIN messages ON messages.contact_id = conversations.contact_id
+                          AND messages.phone_number_id = conversations.phone_number_id")
                   .where("messages.direction = 'inbound'")
                   .where("messages.created_at > COALESCE(conversations.agent_read_at, '-infinity'::timestamp)")
                   .group("conversations.id").count

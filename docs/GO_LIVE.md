@@ -91,6 +91,12 @@ Signatures: with `WHATSAPP_APP_SECRET` set, every delivery is verified against
 `X-Hub-Signature-256` and forgeries are rejected. In production the secret is
 **required** — unsigned webhooks are refused outright.
 
+Window reset on connect: pointing the workspace at a different phone number ID
+(test number → real number, or first go-live from demo mode) clears every open
+24-hour window automatically — windows earned on the old/simulated line have no
+counterpart at Meta, and a free-form send into one would fail with error 131047.
+Customers re-open their window with their next real message.
+
 ## 5. Templates
 
 Business-initiated messages outside the 24-hour window are approved templates

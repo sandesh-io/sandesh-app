@@ -18,20 +18,25 @@ class WebhookProcessJob < ApplicationJob
 
         value = change["value"] || {}
         # Multi-tenant routing: Meta stamps every event with the receiving number.
-        # No match → never guess a tenant; ack and record it instead (below).
-        workspace = Workspace.find_by(phone_number_id: value.dig("metadata", "phone_number_id"))
+        # No match → never guess a tenant; ack and record it instead (below). The
+        # presence guard matters: mock workspaces hold rows with a NULL meta id,
+        # and find_by(meta_phone_number_id: nil) would happily "route" to one.
+        meta_id = value.dig("metadata", "phone_number_id").to_s.presence
+        phone_number = meta_id && PhoneNumber.find_by(meta_phone_number_id: meta_id)
         process_statuses(Array(value["statuses"]))
-        if workspace
-          process_inbound(workspace, value)
+        if phone_number
+          process_inbound(phone_number, value)
         elsif Array(value["messages"]).any?
-          unrouted << value.dig("metadata", "phone_number_id").to_s.presence
+          # "(missing)" and not nil: Array#any? skips nils, and an event with no
+          # metadata at all must still be recorded as unroutable, not silently acked.
+          unrouted << (meta_id || "(missing)")
         end
       end
     end
 
     # Unroutable inbounds are acked, not retried — retrying can't conjure the
     # workspace, and Meta would keep redelivering forever.
-    error = "unroutable phone_number_id: #{unrouted.uniq.compact.join(', ')}" if unrouted.any?
+    error = "unroutable phone_number_id: #{unrouted.uniq.join(', ')}" if unrouted.any?
     Rails.logger.warn("WebhookProcessJob: #{error} (event #{event.id})") if error
     event.update!(processed_at: Time.current, processing_error: error)
   rescue StandardError => e
@@ -96,9 +101,10 @@ class WebhookProcessJob < ApplicationJob
     contact.opt_out!(source: "meta_marketing_optout") unless contact.opt_in_status == "opted_out"
   end
 
-  def process_inbound(workspace, value)
+  def process_inbound(phone_number, value)
+    workspace = phone_number.workspace
     messages = Array(value["messages"])
-    return if workspace.nil? || messages.empty?
+    return if messages.empty?
 
     # Meta ships the sender's WhatsApp profile alongside the messages, keyed by wa_id.
     profiles = Array(value["contacts"]).index_by { |c| c["wa_id"].to_s.delete("^0-9") }
@@ -125,7 +131,7 @@ class WebhookProcessJob < ApplicationJob
       # auto-reply, but it IS an inbound user event, so the 24h window still moves.
       if im["type"] == "reaction"
         process_reaction(workspace, contact, im)
-        touch_window(contact, inbound_timestamp(im) || Time.current)
+        touch_window(contact, phone_number, inbound_timestamp(im) || Time.current)
         next
       end
 
@@ -140,6 +146,7 @@ class WebhookProcessJob < ApplicationJob
       # would otherwise raise on a duplicate and wedge the retry loop.
       message = workspace.messages.find_or_create_by!(wa_message_id: im["id"]) do |m|
         m.contact = contact
+        m.phone_number = phone_number # the line Meta delivered it to
         m.direction = "inbound"
         m.body = body
         m.status = "delivered"
@@ -155,7 +162,7 @@ class WebhookProcessJob < ApplicationJob
 
       # Window bookkeeping also runs outside the guard: a retry that finds the stored
       # message must still open the 24h window if the first attempt died before this.
-      touch_window(contact, inbound_timestamp(im) || message.created_at)
+      touch_window(contact, phone_number, inbound_timestamp(im) || message.created_at)
       next unless message.previously_new_record? # already processed this exact inbound
 
       link_campaign_reply(workspace, message) if context_id
@@ -208,10 +215,16 @@ class WebhookProcessJob < ApplicationJob
   # A single conditional UPDATE, not read-then-write: jobs run concurrently (GoodJob
   # threads), and a stale in-memory check could let a retried old event overwrite a
   # newer inbound's timestamp.
-  def touch_window(contact, anchor)
-    Contact.where(id: contact.id)
-           .where("last_inbound_at IS NULL OR last_inbound_at < ?", anchor)
-           .update_all(last_inbound_at: anchor, updated_at: Time.current)
+  #
+  # Two anchors move together: the contact-level one ("has this customer any open
+  # window", used by contact views and summaries) and the conversation-level one
+  # (the thread on THIS line — the one the reply gate enforces, matching Meta's
+  # per-number scoping). A reaction to a campaign message may predate any thread;
+  # then there is no conversation to touch, and nothing to reply in either.
+  def touch_window(contact, phone_number, anchor)
+    Contact.touch_window(contact.id, anchor)
+    convo_id = contact.conversations.where(phone_number_id: phone_number.id).pick(:id)
+    Conversation.touch_window(convo_id, anchor) if convo_id
   end
 
   # Meta stamps each inbound with the customer's send time (epoch seconds). Clamped

@@ -9,7 +9,7 @@ class MarkReadJob < ApplicationJob
     return if message.nil? || message.wa_message_id.blank?
     return if Message.simulated_wa_id?(message.wa_message_id) # no counterpart on Meta
 
-    result = Whatsapp::Client.for(message.workspace).mark_read(message.wa_message_id)
+    result = Whatsapp::Client.for(message.phone_number).mark_read(message.wa_message_id)
     Rails.logger.info("MarkReadJob: Meta declined read receipt for message #{message.id}: #{result.error}") unless result.ok?
   end
 end

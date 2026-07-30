@@ -67,11 +67,16 @@ class MockLifecycleJob < ApplicationJob
     # created instead of minting a duplicate (and double-bumping replied_count).
     inbound = contact.workspace.messages.create_or_find_by!(wa_message_id: "wamid.mock.reply.#{message.id}") do |m|
       m.contact = contact
+      m.phone_number = message.phone_number # the reply lands on the line that sent
       m.direction = "inbound"
       m.body = body
       m.status = "delivered"
     end
-    contact.update!(last_inbound_at: Time.current)
+    # Same forward-only bookkeeping as the live webhook path: the inbound opens
+    # the contact's window and this thread's window.
+    Contact.touch_window(contact.id, Time.current)
+    convo_id = contact.conversations.where(phone_number_id: message.phone_number_id).pick(:id)
+    Conversation.touch_window(convo_id, Time.current) if convo_id
     contact.opt_out!(source: "inbound_keyword") if Contact.opt_out_message?(inbound.body)
     return unless inbound.previously_new_record?
 

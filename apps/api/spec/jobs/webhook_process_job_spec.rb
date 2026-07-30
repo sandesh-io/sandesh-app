@@ -356,6 +356,8 @@ RSpec.describe WebhookProcessJob do
       run(reaction_payload(from: contact.wa_id, target: "wamid.ours.1", emoji: "👍"))
 
       expect(contact.reload.window_open?).to be(true)
+      # The thread's own window (the one the reply gate enforces) moves too.
+      expect(workspace.conversations.find_by(contact_id: contact.id).window_open?).to be(true)
     end
 
     it "replaces the previous emoji instead of stacking" do
@@ -468,6 +470,37 @@ RSpec.describe WebhookProcessJob do
     it "ignores a reply quoting an unknown wamid" do
       expect { reply(id: "wamid.reply.1", context: "wamid.nonexistent") }
         .not_to change { campaign.reload.replied_count }
+    end
+  end
+
+  describe "phone-number routing" do
+    it "stamps the inbound with the receiving line and opens that thread's window" do
+      sent_at = 10.minutes.ago
+      run(inbound_payload(from: "6141000999", body: "hi", timestamp: sent_at))
+
+      message = workspace.messages.inbound.sole
+      expect(message.phone_number).to eq(workspace.default_phone_number)
+
+      convo = workspace.conversations.sole
+      expect(convo.phone_number_id).to eq(workspace.default_phone_number.id)
+      expect(convo.last_inbound_at).to be_within(1.second).of(sent_at)
+      expect(convo.window_open?).to be(true)
+    end
+
+    # Latent-misroute regression: unconnected workspaces hold a phone_numbers row
+    # with a NULL meta id. An event whose metadata carries no phone_number_id must
+    # be recorded as unroutable — never "matched" to one of those NULL rows.
+    it "records an event with no phone_number_id as unroutable instead of guessing" do
+      bystander = create(:workspace) # unconnected: meta id NULL
+      payload = inbound_payload(from: "6141000999", body: "hi")
+      payload["entry"][0]["changes"][0]["value"]["metadata"] = {}
+
+      event = WebhookEvent.ingest!(dedupe_key: SecureRandom.hex, payload:)
+      described_class.perform_now(event.id)
+
+      expect(bystander.messages.count).to eq(0)
+      expect(Message.count).to eq(0)
+      expect(event.reload.processing_error).to match(/unroutable/)
     end
   end
 end

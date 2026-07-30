@@ -88,7 +88,8 @@ workspace.contacts.joins(:messages).distinct.find_each do |contact|
   convo = workspace.conversations.find_or_create_by!(contact:)
   convo.update!(
     last_customer_at: contact.messages.inbound.maximum(:created_at),
-    last_agent_at: contact.messages.outbound.maximum(:created_at)
+    last_agent_at: contact.messages.outbound.maximum(:created_at),
+    last_inbound_at: contact.last_inbound_at
   )
 end
 puts "Seeded #{workspace.canned_replies.count} canned replies, #{workspace.conversations.count} conversations"

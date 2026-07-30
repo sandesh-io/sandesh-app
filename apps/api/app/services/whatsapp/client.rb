@@ -1,8 +1,10 @@
 require "net/http"
 
 module Whatsapp
-  # Cloud API client. `Whatsapp::Client.for(workspace)` returns the real client
-  # or the mock, so callers never branch on mode themselves.
+  # Cloud API client. `Whatsapp::Client.for(phone_number)` returns the real
+  # client or the mock, so callers never branch on mode themselves. Sends go out
+  # on a specific line — Meta scopes the message endpoint, the 24h window, and
+  # quality rating to the phone number, not the account.
   class Client
     OPEN_TIMEOUT = 5
     READ_TIMEOUT = 15
@@ -19,13 +21,14 @@ module Whatsapp
 
     # `live?` is derived from credential presence (see Workspace#live?), so this
     # can no longer silently mock a workspace that believes it is live.
-    def self.for(workspace)
-      workspace.live? ? new(workspace) : MockClient.new(workspace)
+    def self.for(phone_number)
+      phone_number.workspace.live? ? new(phone_number) : MockClient.new(phone_number)
     end
 
-    def initialize(workspace)
-      @workspace = workspace
-      @credentials = workspace.credentials
+    def initialize(phone_number)
+      @phone_number = phone_number
+      @workspace = phone_number.workspace
+      @credentials = Whatsapp::Credentials.for(@workspace, phone_number:)
     end
 
     # Approved template message — the only way to open a marketing conversation.

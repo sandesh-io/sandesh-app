@@ -43,4 +43,46 @@ RSpec.describe Conversation do
       expect(convo.effective_status).to eq("open")
     end
   end
+
+  describe "phone-number scoping" do
+    it "defaults to the workspace's line and seeds its window from the contact" do
+      contact.update!(last_inbound_at: 1.hour.ago)
+      convo = workspace.conversations.create!(contact:)
+
+      expect(convo.phone_number).to eq(workspace.default_phone_number)
+      expect(convo.window_open?).to be(true)
+    end
+
+    it "keeps one thread per (line, customer) — Meta's real conversation unit" do
+      other_line = create(:phone_number, workspace:)
+      create(:message, workspace:, contact:, direction: "inbound", body: "default line")
+      create(:message, workspace:, contact:, phone_number: other_line, direction: "inbound", body: "other line")
+
+      expect(workspace.conversations.count).to eq(2)
+      default_convo = workspace.conversations.find_by(phone_number: workspace.default_phone_number)
+      expect(default_convo.messages.sole.body).to eq("default line")
+    end
+  end
+
+  describe "#window_open? / .touch_window" do
+    let(:convo) { workspace.conversations.create!(contact:) }
+
+    it "owns its window: closed until this thread's anchor is inside 24h" do
+      expect(convo.window_open?).to be(false)
+
+      Conversation.touch_window(convo.id, 25.hours.ago)
+      expect(convo.reload.window_open?).to be(false)
+
+      Conversation.touch_window(convo.id, 1.minute.ago)
+      expect(convo.reload.window_open?).to be(true)
+    end
+
+    it "only ever advances — a retried old event cannot rewind the anchor" do
+      newer = 1.hour.ago
+      Conversation.touch_window(convo.id, newer)
+      Conversation.touch_window(convo.id, 2.hours.ago)
+
+      expect(convo.reload.last_inbound_at).to be_within(1.second).of(newer)
+    end
+  end
 end

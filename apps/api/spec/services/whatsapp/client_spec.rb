@@ -3,22 +3,22 @@ require "rails_helper"
 RSpec.describe Whatsapp::Client do
   describe ".for" do
     it "returns the mock for an unconfigured workspace" do
-      expect(described_class.for(create(:workspace))).to be_a(Whatsapp::MockClient)
+      expect(described_class.for(create(:workspace).default_phone_number)).to be_a(Whatsapp::MockClient)
     end
 
     it "returns the real client once credentials resolve" do
-      expect(described_class.for(create(:workspace, :live))).to be_a(described_class)
+      expect(described_class.for(create(:workspace, :live).default_phone_number)).to be_a(described_class)
     end
 
     it "returns the real client when credentials come from env alone" do
       workspace = create(:workspace)
       with_env("WHATSAPP_ACCESS_TOKEN" => "env-token", "WHATSAPP_PHONE_NUMBER_ID" => "111") do
-        expect(described_class.for(workspace)).to be_a(described_class)
+        expect(described_class.for(workspace.default_phone_number)).to be_a(described_class)
       end
     end
 
     it "returns the mock when a configured workspace is pinned with force_mock" do
-      expect(described_class.for(create(:workspace, :live, force_mock: true))).to be_a(Whatsapp::MockClient)
+      expect(described_class.for(create(:workspace, :live, force_mock: true).default_phone_number)).to be_a(Whatsapp::MockClient)
     end
   end
 
@@ -32,7 +32,7 @@ RSpec.describe Whatsapp::Client do
         .with(headers: { "Authorization" => "Bearer ws-secret" })
         .to_return(status: 200, body: { messages: [ { id: "wamid.real.1" } ] }.to_json)
 
-      result = described_class.for(workspace).send_template(contact:, template:, values: [ "", "20%" ])
+      result = described_class.for(workspace.default_phone_number).send_template(contact:, template:, values: [ "", "20%" ])
 
       expect(result.ok?).to be(true)
       expect(result.wa_message_id).to eq("wamid.real.1")
@@ -51,14 +51,14 @@ RSpec.describe Whatsapp::Client do
         ))
         .to_return(status: 200, body: { messages: [ { id: "wamid.real.2" } ] }.to_json)
 
-      expect(described_class.for(workspace).send_template(contact:, template:, values: [ "", "20%" ]).ok?).to be(true)
+      expect(described_class.for(workspace.default_phone_number).send_template(contact:, template:, values: [ "", "20%" ]).ok?).to be(true)
     end
 
     it "maps Meta error codes to actionable copy and a retry verdict" do
       stub_request(:post, "https://graph.facebook.com/v25.0/555001/messages")
         .to_return(status: 400, body: { error: { code: 132_001, message: "(#132001) Template name does not exist" } }.to_json)
 
-      result = described_class.for(workspace).send_template(contact:, template:, values: [])
+      result = described_class.for(workspace.default_phone_number).send_template(contact:, template:, values: [])
       expect(result.ok?).to be(false)
       expect(result.error_code).to eq(132_001)
       expect(result.error).to match(/sync your templates/)
@@ -69,14 +69,14 @@ RSpec.describe Whatsapp::Client do
       stub_request(:post, "https://graph.facebook.com/v25.0/555001/messages")
         .to_return(status: 429, body: { error: { code: 130_429, message: "Rate limit hit" } }.to_json)
 
-      result = described_class.for(workspace).send_template(contact:, template:, values: [])
+      result = described_class.for(workspace.default_phone_number).send_template(contact:, template:, values: [])
       expect(result.retryable?).to be(true)
     end
 
     it "fails cleanly (and retryably) instead of raising on a network timeout" do
       stub_request(:post, "https://graph.facebook.com/v25.0/555001/messages").to_timeout
 
-      result = described_class.for(workspace).send_template(contact:, template:, values: [])
+      result = described_class.for(workspace.default_phone_number).send_template(contact:, template:, values: [])
       expect(result.ok?).to be(false)
       expect(result.error).to match(/Network error/)
       expect(result.retryable?).to be(true)
@@ -102,7 +102,7 @@ RSpec.describe Whatsapp::Client do
         }
         .to_return(status: 200, body: { messages: [ { id: "wamid.real.3" } ] }.to_json)
 
-      described_class.for(workspace).send_template(contact:, template:, values: [ "", "20%" ])
+      described_class.for(workspace.default_phone_number).send_template(contact:, template:, values: [ "", "20%" ])
       expect(stub).to have_been_requested
     end
   end
@@ -115,7 +115,7 @@ RSpec.describe Whatsapp::Client do
         .with(body: hash_including("status" => "read", "message_id" => "wamid.in.1"))
         .to_return(status: 200, body: { success: true }.to_json)
 
-      expect(described_class.for(workspace).mark_read("wamid.in.1").ok?).to be(true)
+      expect(described_class.for(workspace.default_phone_number).mark_read("wamid.in.1").ok?).to be(true)
       expect(stub).to have_been_requested
     end
   end
@@ -123,7 +123,7 @@ RSpec.describe Whatsapp::Client do
   it "mock workspaces never touch the network" do
     workspace = create(:workspace)
     contact = create(:contact, workspace:)
-    result = described_class.for(workspace).send_text(contact:, body: "hi")
+    result = described_class.for(workspace.default_phone_number).send_text(contact:, body: "hi")
     expect(result.ok?).to be(true)
     expect(result.wa_message_id).to start_with("wamid.mock.")
     # WebMock.disable_net_connect! makes any real HTTP attempt raise — reaching
