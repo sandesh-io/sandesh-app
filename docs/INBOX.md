@@ -36,6 +36,8 @@ Automations/broadcasts drive **signup**; the shared inbox drives **retention** �
 
 **Composer keys:** Enter sends, Shift/Ctrl/Cmd + Enter breaks the line, Enter picks the top match while the `/` saved-reply popup is open. Enter during IME composition (Devanagari, CJK) is left alone — it's confirming a candidate word, not sending.
 
+**Multi-number (2026-07-30):** conversations are keyed per **(phone number, contact)** — Meta's real conversation unit — so one customer can hold independent threads on different lines, each with its own 24h window (`Conversation#window_open?`; the countdown, reply gate and template fallback are all per-thread now). Inbox surfaces appear only when the workspace has >1 line: a line-filter pill row (narrows list **and** tab counts together), a line chip on rows, and a "via <line>" readout in the composer showing where the reply sends from. Personal lines auto-assign their threads to the owning member (`Message#routed_owner_id`); the private-inbox visibility gate composes with this unchanged. Architecture: [MULTI_NUMBER.md](MULTI_NUMBER.md).
+
 **Frontend (`apps/web`):** full **3-pane inbox** —
 - **Left**: search + `SegmentedTabs` filters with counts + conversation list (avatar, unread badge, status chip, assignee, snippet).
 - **Center**: header with **live 24h window countdown**, assign-to-me, resolve + status menu (pending/snooze 1h/tomorrow); message thread (AUTO badge for bot replies); composer with **`/` canned-reply popup**, **✦ AI copilot** (drafts into the box), read receipts. Window closed → inline **template picker** with variable fill + preview.
