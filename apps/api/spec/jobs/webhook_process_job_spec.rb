@@ -504,6 +504,39 @@ RSpec.describe WebhookProcessJob do
       expect(contact.reload.opt_in_status).to eq("opted_out")
     end
 
+    # With a bound workspace the install is explicitly multi-tenant: adoption
+    # follows the binding, and a bystander never inherits the ENV line.
+    it "adopts the ENV number onto the bound workspace, not onto a bystander" do
+      owner = create(:workspace, access_token: "env-era-token")
+      bystander = create(:workspace, access_token: "env-era-token")
+      contact = create(:contact, workspace: owner, wa_id: "6141000779")
+
+      with_env("WHATSAPP_PHONE_NUMBER_ID" => "PNBOUND", "WHATSAPP_ENV_WORKSPACE_ID" => owner.id.to_s) do
+        payload = inbound_payload(from: "6141000779", body: "STOP")
+        payload["entry"][0]["changes"][0]["value"]["metadata"] = { "phone_number_id" => "PNBOUND" }
+        described_class.perform_now(WebhookEvent.ingest!(dedupe_key: SecureRandom.hex, payload:).id)
+      end
+
+      expect(owner.default_phone_number.reload.meta_phone_number_id).to eq("PNBOUND")
+      expect(bystander.default_phone_number.reload.meta_phone_number_id).to be_nil
+      expect(contact.reload.opt_in_status).to eq("opted_out")
+    end
+
+    it "refuses ENV adoption in production when no workspace is bound" do
+      allow(Rails.env).to receive(:production?).and_return(true)
+      workspace = create(:workspace, access_token: "env-era-token")
+      contact = create(:contact, workspace:, wa_id: "6141000780")
+
+      with_env("WHATSAPP_PHONE_NUMBER_ID" => "PNPROD") do
+        payload = inbound_payload(from: "6141000780", body: "STOP")
+        payload["entry"][0]["changes"][0]["value"]["metadata"] = { "phone_number_id" => "PNPROD" }
+        described_class.perform_now(WebhookEvent.ingest!(dedupe_key: SecureRandom.hex, payload:).id)
+      end
+
+      expect(PhoneNumber.find_by(meta_phone_number_id: "PNPROD")).to be_nil
+      expect(contact.reload.opt_in_status).not_to eq("opted_out")
+    end
+
     it "refuses ENV adoption when more than one workspace could match — never guess a tenant" do
       two = [ create(:workspace, access_token: "t1"), create(:workspace, access_token: "t2") ]
       contact = create(:contact, workspace: two.first, wa_id: "6141000778")

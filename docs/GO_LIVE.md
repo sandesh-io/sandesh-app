@@ -6,9 +6,18 @@ overrides in **Settings → WhatsApp** (multi-tenant). Until then every send is
 simulated by the built-in mock, and a workspace can be pinned to that demo
 behaviour with the **Demo mode** toggle in Settings.
 
+The `.env` credentials belong to **one** workspace, named by
+`WHATSAPP_ENV_WORKSPACE_ID` (§2). Every other workspace resolves its own
+Settings columns or stays in mock — a token in `.env` is one business's real
+Meta connection, and the next person to sign up must not inherit it.
+
 This runbook takes you from nothing to a real send + reply round-trip using
 Meta's **free test number** (up to 5 verified recipient numbers — the intended
 proving ground before a real number is connected).
+
+> Connecting **one** business's own number is this document. Onboarding *other
+> businesses'* accounts — Business Verification, App Review, Embedded Signup —
+> is [TECH_PROVIDER.md](TECH_PROVIDER.md).
 
 ## 1. Create the Meta app
 
@@ -26,6 +35,20 @@ proving ground before a real number is connected).
 4. Add your own phone as a **recipient number** and verify it (the test number
    can message up to 5 verified recipients).
 
+### App lifecycle callbacks
+
+Meta app → **Settings → Basic**. Both fields must point at the API's public
+host, and both must be live before App Review will pass:
+
+- **Deauthorize Callback URL:** `https://<public-host>/meta/deauthorize`
+- **Data Deletion Request URL:** `https://<public-host>/meta/data-deletion`
+
+Meta calls these with a `signed_request` HMAC'd by `WHATSAPP_APP_SECRET`, so
+the secret must be set or every callback is refused (they fail closed in all
+environments — only Meta ever calls them). A deletion request is recorded and
+answered with a status URL the user can open:
+`/meta/data-deletion/<confirmation_code>`.
+
 ## 2. Configure Sandesh
 
 Fill in `apps/api/.env` (copy from `.env.example` if you don't have one):
@@ -36,11 +59,19 @@ WHATSAPP_PHONE_NUMBER_ID=<phone number id>
 WHATSAPP_WABA_ID=<waba id>
 WHATSAPP_APP_SECRET=<Meta app → Settings → Basic → App secret>
 WHATSAPP_VERIFY_TOKEN=<any string you choose>
+WHATSAPP_ENV_WORKSPACE_ID=<id of the workspace these credentials belong to>
 ```
 
 Restart the API (`cd apps/api && bin/dev`). That's the whole switch: Settings
 now shows **Live**, and the sidebar pill flips too. Alternatively paste the
 same three credentials into **Settings → WhatsApp** for one workspace only.
+
+`WHATSAPP_ENV_WORKSPACE_ID` is **required in production** for the `.env`
+credentials to resolve at all — without it every workspace stays in mock, which
+is the safe failure (a campaign 422s rather than sending on someone else's
+number). Get the id from `bin/rails runner 'puts Workspace.pluck(:id, :name).inspect'`.
+In development it may be left blank; the fallback then applies to any workspace,
+which is what makes a fresh clone demo-able.
 
 > **Demo workspaces:** if you want to keep demoing without Meta, toggle
 > **Demo mode** on in Settings — it pins the workspace to the simulator even
@@ -99,9 +130,11 @@ Customers re-open their window with their next real message.
 
 ENV-only setups self-heal: if credentials live purely in `.env` (workspace
 columns empty), the first inbound webhook adopts the ENV phone number ID onto
-the workspace's default line so replies — including STOP — route correctly.
-Running "Verify connection" in Settings does the same thing sooner; do that as
-part of go-live.
+the default line of the workspace named by `WHATSAPP_ENV_WORKSPACE_ID`, so
+replies — including STOP — route correctly. Running "Verify connection" in
+Settings does the same thing sooner; do that as part of go-live. If the
+binding is unset in production, nothing is adopted and the inbound is recorded
+unroutable rather than attached to a guessed tenant.
 
 ## 4b. Multiple numbers (optional)
 
@@ -143,7 +176,7 @@ Meta and AU/UK law expect it, and Sandesh enforces it at creation.
 
 | Symptom | Likely cause |
 |---|---|
-| Settings still shows Mock after filling `.env` | API not restarted, or Demo mode pinned on, or token+phone-number-id not both set |
+| Settings still shows Mock after filling `.env` | API not restarted, or Demo mode pinned on, or token+phone-number-id not both set, or (production) `WHATSAPP_ENV_WORKSPACE_ID` unset / pointing at a different workspace |
 | Test connection: "token expired/invalid" | Temporary token lapsed — generate a new one (or mint a System User token) |
 | Webhook verify fails in Meta dashboard | `WHATSAPP_VERIFY_TOKEN` mismatch, or tunnel not reaching `:3451` |
 | Inbound replies never appear | Webhook not subscribed to **messages**, or signature rejected (check `WHATSAPP_APP_SECRET` matches the app) |
