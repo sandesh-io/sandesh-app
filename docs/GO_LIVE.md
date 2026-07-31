@@ -31,6 +31,20 @@ proving ground before a real number is connected).
 4. Add your own phone as a **recipient number** and verify it (the test number
    can message up to 5 verified recipients).
 
+### App lifecycle callbacks
+
+Meta app → **Settings → Basic**. Both fields must point at the API's public
+host, and both must be live before App Review will pass:
+
+- **Deauthorize Callback URL:** `https://<public-host>/meta/deauthorize`
+- **Data Deletion Request URL:** `https://<public-host>/meta/data-deletion`
+
+Meta calls these with a `signed_request` HMAC'd by `WHATSAPP_APP_SECRET`, so
+the secret must be set or every callback is refused (they fail closed in all
+environments — only Meta ever calls them). A deletion request is recorded and
+answered with a status URL the user can open:
+`/meta/data-deletion/<confirmation_code>`.
+
 ## 2. Configure Sandesh
 
 Fill in `apps/api/.env` (copy from `.env.example` if you don't have one):

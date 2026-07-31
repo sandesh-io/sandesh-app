@@ -107,4 +107,11 @@ Rails.application.routes.draw do
   # Meta webhook: GET = verify handshake, POST = events (unauthenticated by design)
   get "webhooks/whatsapp", to: "webhooks/whatsapp#verify"
   post "webhooks/whatsapp", to: "webhooks/whatsapp#receive"
+
+  # Meta app lifecycle callbacks (signed_request, unauthenticated by design).
+  # Both URLs go in the Meta app dashboard → Settings → Basic, and must be live
+  # before App Review. The GET is the public status page handed to the user.
+  post "meta/deauthorize", to: "meta/callbacks#deauthorize"
+  post "meta/data-deletion", to: "meta/callbacks#data_deletion"
+  get "meta/data-deletion/:confirmation_code", to: "meta/callbacks#deletion_status", as: :meta_deletion_status
 end

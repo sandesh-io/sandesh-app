@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_07_30_150000) do
+ActiveRecord::Schema[8.1].define(version: 2026_07_31_120000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -348,6 +348,25 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_30_150000) do
     t.check_constraint "status::text = ANY (ARRAY['queued'::character varying::text, 'sent'::character varying::text, 'delivered'::character varying::text, 'read'::character varying::text, 'failed'::character varying::text])", name: "messages_status_check"
   end
 
+  create_table "meta_user_requests", force: :cascade do |t|
+    t.datetime "completed_at"
+    t.string "confirmation_code"
+    t.datetime "created_at", null: false
+    t.string "kind", null: false
+    t.string "meta_user_id", null: false
+    t.jsonb "payload", default: {}, null: false
+    t.string "status", default: "received", null: false
+    t.datetime "updated_at", null: false
+    t.bigint "workspace_id"
+    t.index ["confirmation_code"], name: "index_meta_user_requests_on_confirmation_code", unique: true, where: "(confirmation_code IS NOT NULL)"
+    t.index ["kind", "status"], name: "index_meta_user_requests_on_kind_and_status"
+    t.index ["meta_user_id"], name: "index_meta_user_requests_on_meta_user_id"
+    t.index ["workspace_id"], name: "index_meta_user_requests_on_workspace_id"
+    t.check_constraint "kind::text <> 'data_deletion'::text OR confirmation_code IS NOT NULL", name: "meta_user_requests_deletion_code_check"
+    t.check_constraint "kind::text = ANY (ARRAY['deauthorize'::character varying, 'data_deletion'::character varying]::text[])", name: "meta_user_requests_kind_check"
+    t.check_constraint "status::text = ANY (ARRAY['received'::character varying, 'completed'::character varying, 'unresolved'::character varying]::text[])", name: "meta_user_requests_status_check"
+  end
+
   create_table "notifications", force: :cascade do |t|
     t.text "body"
     t.datetime "created_at", null: false
@@ -468,6 +487,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_30_150000) do
   add_foreign_key "messages", "contacts"
   add_foreign_key "messages", "phone_numbers"
   add_foreign_key "messages", "workspaces"
+  add_foreign_key "meta_user_requests", "workspaces"
   add_foreign_key "notifications", "users"
   add_foreign_key "notifications", "workspaces"
   add_foreign_key "phone_numbers", "users", column: "assigned_user_id", on_delete: :nullify
