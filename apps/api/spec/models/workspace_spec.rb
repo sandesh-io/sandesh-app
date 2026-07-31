@@ -70,6 +70,19 @@ RSpec.describe Workspace do
     it "stays mock when pinned with force_mock despite credentials" do
       expect(create(:workspace, :live, force_mock: true).live?).to be(false)
     end
+
+    # The exposure the env-fallback gate closes: a stranger's signup must never
+    # inherit the `.env` business's connection and start sending on its number.
+    it "does not go live on env credentials that belong to another workspace" do
+      owner = create(:workspace)
+      stranger = create(:workspace)
+      with_env("WHATSAPP_ACCESS_TOKEN" => "t", "WHATSAPP_PHONE_NUMBER_ID" => "1",
+               "WHATSAPP_ENV_WORKSPACE_ID" => owner.id.to_s) do
+        expect(owner.live?).to be(true)
+        expect(stranger.live?).to be(false)
+        expect(Whatsapp::Client.for(stranger.default_phone_number)).to be_a(Whatsapp::MockClient)
+      end
+    end
   end
 
   describe "mode column" do

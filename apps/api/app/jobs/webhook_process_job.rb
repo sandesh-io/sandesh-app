@@ -50,15 +50,14 @@ class WebhookProcessJob < ApplicationJob
   # column is NULL, so the default row may never have learned its Meta id, and
   # every inbound — including STOP replies — would be dropped as unroutable
   # while campaigns keep sending (a functional-unsubscribe failure, not a
-  # cosmetic one). When the event's number is exactly the ENV-configured one
-  # and exactly one live workspace rides the ENV credentials, adopt the id onto
-  # its default row. Any ambiguity → refuse; never guess a tenant.
+  # cosmetic one). When the event's number is exactly the ENV-configured one,
+  # adopt the id onto the default row of the workspace those credentials belong
+  # to. Any ambiguity: refuse and record it unrouted; never guess a tenant.
   def adopt_env_line(meta_id)
     return nil unless ENV["WHATSAPP_PHONE_NUMBER_ID"] == meta_id
 
-    candidates = Workspace.where(phone_number_id: nil, force_mock: false).limit(2).to_a
-    workspace = candidates.first
-    return nil unless candidates.one? && workspace.live?
+    workspace = env_credentialed_workspace
+    return nil unless workspace&.live?
 
     line = workspace.default_phone_number
     return nil unless line && line.meta_phone_number_id.nil?
@@ -67,6 +66,20 @@ class WebhookProcessJob < ApplicationJob
     line
   rescue ActiveRecord::RecordNotUnique
     PhoneNumber.find_by(meta_phone_number_id: meta_id) # lost a benign race
+  end
+
+  # The single workspace `.env` credentials resolve for — same gate as
+  # Whatsapp::Credentials.env_fallback?, expressed as a lookup. Bound
+  # explicitly by id, or, only where that gate is open (non-production), the
+  # sole unconfigured live workspace. Two candidates means the install is
+  # multi-tenant and no adoption is safe.
+  def env_credentialed_workspace
+    bound = ENV["WHATSAPP_ENV_WORKSPACE_ID"].presence
+    return Workspace.find_by(id: bound) if bound
+    return nil if Rails.env.production?
+
+    candidates = Workspace.where(phone_number_id: nil, force_mock: false).limit(2).to_a
+    candidates.first if candidates.one?
   end
 
   # Meta's template review verdicts: {event, message_template_id, reason}.
