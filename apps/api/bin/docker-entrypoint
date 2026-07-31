@@ -1,0 +1,15 @@
+#!/bin/bash -e
+
+# Enable jemalloc for reduced memory usage and latency.
+if [ -z "${LD_PRELOAD+x}" ]; then
+    LD_PRELOAD=$(find /usr/lib -name libjemalloc.so.2 -print -quit)
+    export LD_PRELOAD
+fi
+
+# Migrate on web boot only. A pending migration 500s every single request in
+# this app, and the worker role must not race the web role for the schema lock.
+if [ "${1}" == "./bin/thrust" ] || [ "${1}" == "./bin/rails" ]; then
+  ./bin/rails db:prepare
+fi
+
+exec "${@}"
