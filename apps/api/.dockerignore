@@ -1,0 +1,36 @@
+# Everything the image must never contain, and everything that would bust the
+# build cache for no reason. Mirrors .gitignore, plus the local bundler path.
+
+# Secrets — passed at runtime by Kamal, never baked into a layer
+.env
+.env.*
+!.env.example
+/config/master.key
+/config/credentials/*.key
+
+# Local bundler install (host arch, wrong ruby prefix) — the image runs its own
+/.bundle/
+/vendor/bundle/
+
+# Runtime state
+/log/*
+!/log/.keep
+/tmp/*
+!/tmp/.keep
+/storage/*
+!/storage/.keep
+/tmp/pids/*
+!/tmp/pids/.keep
+
+# Never needed to run the app
+/spec/
+/.rspec
+/.rubocop.yml
+/.github/
+/coverage/
+
+# Editor / OS noise
+.DS_Store
+*.swp
+.git/
+.gitignore
