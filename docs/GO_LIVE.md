@@ -15,6 +15,10 @@ This runbook takes you from nothing to a real send + reply round-trip using
 Meta's **free test number** (up to 5 verified recipient numbers — the intended
 proving ground before a real number is connected).
 
+> Connecting **one** business's own number is this document. Onboarding *other
+> businesses'* accounts — Business Verification, App Review, Embedded Signup —
+> is [TECH_PROVIDER.md](TECH_PROVIDER.md).
+
 ## 1. Create the Meta app
 
 1. [developers.facebook.com](https://developers.facebook.com) → **Create App**

@@ -1,0 +1,174 @@
+# Tech Provider — onboarding other businesses onto Sandesh
+
+How Sandesh onboards *customers'* WhatsApp accounts, as opposed to connecting a
+single business's own number ([GO_LIVE.md](GO_LIVE.md)). This is the multi-tenant
+path: Sandesh owns one Meta app; every customer owns their own Business
+Portfolio → WABA → phone numbers. That split is the only shape Meta supports for
+a Tech Provider, and it is what makes the customer — not Sandesh — the party
+Meta bills.
+
+**Facts below verified against Meta's live docs on 2026-07-31.** Meta reshuffles
+this material often, and it moved the whole WhatsApp docs tree from
+`/docs/whatsapp/…` to `/documentation/business-messaging/whatsapp/…` at some
+point before that date. Re-check before acting on anything here.
+
+## Where we are
+
+| Phase | State |
+|---|---|
+| 0 · ENV credentials bound to one workspace | **done** — `WHATSAPP_ENV_WORKSPACE_ID`, see [GO_LIVE.md](GO_LIVE.md) |
+| 1 · Business Verification + App Review | **in progress** — this document |
+| 2 · Connection state machine (replaces `workspaces.mode`) | not started |
+| 3 · Embedded Signup v4 + token exchange + WABA-keyed webhook routing | not started |
+| 4 · `wabas` table, `Workspace 1:N WABA` | deferred until a second WABA is real |
+
+App lifecycle callbacks (deauthorize, data deletion) are **built** — endpoints
+below.
+
+## The two requirements
+
+Meta's Tech Provider getting-started page lists exactly two, in this order:
+
+**1. Business Verification.** Verify the legal entity with Meta: business name,
+address, phone, email, website, proof you're connected to it, and registry
+documents if asked. Needed because an app requesting Advanced Access must be
+connected to a verified business. Pure paperwork — start it first, it gates
+everything and has no code dependency.
+
+**2. App Review** for Advanced Access to the permissions below. Requires app
+icon, privacy policy URL, app category, a written use-case description **per
+permission**, and a **screen recording per permission** — Meta states explicitly
+that a screenshot is not accepted. Stated turnaround is roughly 24 hours.
+
+> **This ordering matters more than it looks.** App Review needs a video of the
+> integration actually using each permission — a customer completing Embedded
+> Signup, a template being created, a message being sent and received. So App
+> Review cannot be submitted until Phase 3 exists and runs against a test WABA.
+> Business Verification is the item that starts today; App Review is the item
+> that waits on code. An earlier plan in this repo had App Review as the long
+> pole — it is not, Business Verification is.
+
+## Permissions
+
+| Permission | Why | Needed |
+|---|---|---|
+| `whatsapp_business_management` | reach clients' WABAs — templates, numbers, profile | yes |
+| `whatsapp_business_messaging` | send and receive on clients' behalf | yes |
+| `whatsapp_business_manage_events` | log events for ads targeting, Marketing Messages API | only if MM Lite / CTWA ads land |
+
+All need **Advanced Access**, which is the thing App Review grants. Without it,
+`whatsapp_business_management` calls against a WABA you don't own return error
+code `200`.
+
+## Tokens
+
+Embedded Signup returns the customer's **WABA ID**, **business phone number
+ID**, and an **exchangeable code**. The backend exchanges that code
+server-to-server for a **business integration system user access token** (BISU).
+
+BISU is not the same thing as a plain system user token, and the distinction
+matters for the schema:
+
+- **System user token** — represents *your* business, for your own assets.
+- **Business integration system user token** — scoped to one onboarded
+  customer. This is what a Tech Provider stores per connection, and what lets
+  Sandesh act without re-prompting the customer.
+
+Meta's docs describe these as long-lived and do **not** publish an expiry. They
+say nothing about revocation mechanics either, so the revocation-handling job
+(one of the four gaps in the original architecture note) still has to be
+designed from webhook signals rather than from a documented TTL.
+
+Practical consequence: name the column `business_token` or
+`business_integration_token`, not `system_user_token` — the original proposal
+used the wrong token type's name.
+
+## Limits and deadlines
+
+- **Onboarding cap: 10 new customers per rolling 7-day window** by default,
+  raised through demonstrated API usage. ⚠️ [RESEARCH.md](RESEARCH.md) states
+  200 per rolling 7 days — that figure did not reconfirm on 2026-07-31 and
+  should be treated as stale until someone re-checks it.
+- **Embedded Signup v2 is deprecated 2026-10-15.** Build v4 directly; never
+  implement v2. Roughly 11 weeks of runway from 2026-07-31.
+- Embedded Signup v4 must be configured with **Facebook Login for Businesses**.
+- **Customers add their own payment method** to their WhatsApp Business account
+  before messaging works. Under this model Meta bills the customer directly, so
+  Sandesh's usage page shows *their* Meta spend, not a Sandesh invoice line.
+- Meta's docs list **Access Verification** nowhere in the current Tech Provider
+  flow, though [RESEARCH.md:27](RESEARCH.md) records it as a third step. Either
+  it was folded into App Review or it applies to a different partner track —
+  unresolved, worth confirming before planning around it.
+
+## Sandesh endpoints Meta must reach
+
+Set on the API's public host. Local dev needs a tunnel
+(`cloudflared tunnel --url http://localhost:3451`).
+
+| Purpose | URL | Meta dashboard field |
+|---|---|---|
+| Webhook (events + handshake) | `https://<host>/webhooks/whatsapp` | WhatsApp → Configuration → Webhook |
+| Deauthorize | `https://<host>/meta/deauthorize` | Settings → Basic |
+| Data Deletion Request | `https://<host>/meta/data-deletion` | Settings → Basic |
+| Deletion status (public, user-facing) | `https://<host>/meta/data-deletion/<confirmation_code>` | returned in the callback response |
+
+All three POST endpoints authenticate on `WHATSAPP_APP_SECRET`. The webhook
+verifies `X-Hub-Signature-256` ([`Whatsapp::Signature`](../apps/api/app/services/whatsapp/signature.rb));
+the two lifecycle callbacks verify a `signed_request` envelope
+([`Meta::SignedRequest`](../apps/api/app/services/meta/signed_request.rb)) and
+**fail closed in every environment**, including development — only Meta ever
+calls them, so an unverifiable request is by definition not from Meta.
+
+Data deletion returns Meta's required shape, `{url, confirmation_code}`, and
+records a `MetaUserRequest`. Nothing is purged yet: no Meta user id is stored
+against any record until Phase 3, so callbacks accumulate as `received` receipts
+and `MetaUserRequest.pending` is the backlog that drains once the linkage exists.
+Recording is deliberately unconditional — an unresolvable deletion request is
+still a record that must be producible.
+
+## Reference URLs
+
+**Dashboards**
+
+| What | URL |
+|---|---|
+| App dashboard | https://developers.facebook.com/apps |
+| Business portfolio / Business Manager | https://business.facebook.com |
+| Meta Business Partners (Tech Partner upgrade) | https://www.facebook.com/business/marketing-partners/become-a-partner |
+
+**Docs** — current tree, verified 2026-07-31
+
+| Topic | URL |
+|---|---|
+| Partners overview | https://developers.facebook.com/docs/whatsapp/solution-providers |
+| Get started for Tech Providers | https://developers.facebook.com/documentation/business-messaging/whatsapp/solution-providers/get-started-for-tech-providers |
+| App Review for partners | https://developers.facebook.com/documentation/business-messaging/whatsapp/solution-providers/app-review |
+| Partner-led business verification | https://developers.facebook.com/documentation/business-messaging/whatsapp/solution-providers/partner-led-business-verification |
+| Business verification (platform-wide) | https://developers.facebook.com/docs/development/release/business-verification |
+| Permissions | https://developers.facebook.com/documentation/business-messaging/whatsapp/permissions |
+| Access tokens (incl. BISU) | https://developers.facebook.com/documentation/business-messaging/whatsapp/access-tokens |
+| Embedded Signup overview | https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/overview |
+| Onboarding business app users | https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/onboarding-business-app-users |
+| Hosted Embedded Signup | https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/hosted-es |
+| Partner-initiated WABA creation | https://developers.facebook.com/documentation/business-messaging/whatsapp/solution-providers/partner-initiated-waba-creation |
+| Pricing | https://developers.facebook.com/documentation/business-messaging/whatsapp/pricing |
+| Data Deletion Request callback | https://developers.facebook.com/docs/development/create-an-app/app-dashboard/data-deletion-callback |
+
+Dead as of 2026-07-31, do not use: `/docs/whatsapp/solution-providers/become-a-tech-provider`,
+`/docs/resp-plat-initiatives/individual-processes/access-verification`.
+
+## Open decisions
+
+These block submission, and none of them are code:
+
+1. **Which legal entity verifies.** Determines billing currency, which registry
+   Meta checks, and which market Sandesh can credibly serve. [RESEARCH.md:84](RESEARCH.md)
+   frames the Nepal-vs-foreign-entity problem; [CLAUDE.md](../CLAUDE.md) targets
+   AU/UK. Those imply different verified entities. Re-verifying under a
+   different entity later means starting over.
+2. **Which market ships first.** Different rate cards, different consent law
+   (AU Spam Act 2003 / UK PECR vs Nepal), different verification story.
+3. **Public domain + website.** Business Verification needs a website matching
+   the entity; App Review needs a reachable privacy policy and app category.
+   Neither exists yet. Blocks both requirements, and it's content work that can
+   start immediately.

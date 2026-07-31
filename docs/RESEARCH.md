@@ -20,11 +20,11 @@
 ## 2. Platform facts (mid-2026)
 
 ### Onboarding
-- Business Portfolio → WABA → business phone number → display name → templates. Direct via Meta developer console, or Embedded Signup (v4 current; v2 dies Oct 15, 2026) via a BSP/Tech Provider.
+- Business Portfolio → WABA → business phone number → display name → templates. Direct via Meta developer console, or Embedded Signup (v4 current, requires Facebook Login for Businesses; v2 dies Oct 15, 2026 — reconfirmed 2026-07-31) via a BSP/Tech Provider. ES returns WABA ID + phone number ID + an exchangeable code, swapped server-side for a **business integration system user token** (BISU — scoped per onboarded customer, not the same as a plain system user token).
 - No business verification needed to start (250 uniques/24h unverified). Verification (registration cert, PAN, 2–5 business days) unlocks higher tiers + green tick eligibility.
 - **Nepal can register.** +977 numbers supported, Nepali company docs accepted. Local resellers exist (duochat, FBIP, EasyBulk) but presence is thin — market essentially open.
 - Phone number must NOT be active on consumer/Business app (delete first).
-- Tech Provider route (to onboard *other* businesses — the SaaS play): Business Verification + App Review + Access Verification → 200 new customers per rolling 7 days.
+- Tech Provider route (to onboard *other* businesses — the SaaS play): **Business Verification + App Review** (Advanced Access to `whatsapp_business_messaging` + `whatsapp_business_management`) → **10 new customers per rolling 7 days** by default, raised through demonstrated API usage. Re-verified 2026-07-31; the earlier "+ Access Verification → 200 per 7 days" reading did not reconfirm — Access Verification appears nowhere in Meta's current Tech Provider flow. Full runbook + live URLs: [TECH_PROVIDER.md](TECH_PROVIDER.md).
 
 ### Pricing (per-message model since Jul 1, 2025)
 - Charged **per delivered template message**, by category × recipient country. Cloud API itself is free.
@@ -89,7 +89,7 @@
 2. **Architecture bet:** channel-agnostic message core (WhatsApp Cloud API first, Viber Business Messages second) — hedges both the price gap and the regulatory risk, and no incumbent in Nepal does both well.
 3. **Business model:** SaaS subscription (NPR) + prepaid message wallet with margin on Meta/Viber pass-through (mirrors the AI Dialer wallet/margin pattern). Meta fees ≈95% of message cost at Nepal rates, so margin lives in subscription + wallet markup + CTWA/FEP optimization.
 4. **Compliance as a feature:** opt-in ledger, STOP handling, quality-rating monitor, frequency-cap awareness, send pacing/warm-up — the product actively keeps merchants green. That IS the differentiation vs "bulk sender" tools that get customers banned.
-5. **Watchlist:** Nepal rate card (Sep 1, 2026 publication), MM Lite trajectory, BSUID webhook schema, Embedded Signup v4 (needed for self-serve merchant onboarding at scale).
+5. **Watchlist:** Nepal rate card (Sep 1, 2026 publication), MM Lite trajectory, BSUID webhook schema, Embedded Signup v4 (needed for self-serve merchant onboarding at scale — **v2 dies Oct 15, 2026**, see [TECH_PROVIDER.md](TECH_PROVIDER.md)).
 
 ## 6. Key uncertainties
 
