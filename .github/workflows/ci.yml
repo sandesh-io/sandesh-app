@@ -139,10 +139,26 @@ jobs:
       - run: npm run typecheck
       - run: npm run build
 
+  images:
+    name: Images · docker build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # Plain `docker build`, no registry cache: a broken Dockerfile has to fail
+      # here rather than half-way through a deploy, and that is worth ~2 minutes.
+      # Nothing is pushed — publishing happens on the deploy workflow, not on PRs.
+      - name: API image
+        run: docker build -t sandesh-api:ci apps/api
+      # Must match the build arg the deploy uses. The API base is inlined into
+      # the client bundle at build time, so building it wrong here would pass CI
+      # and then produce a web app that calls the wrong origin in production.
+      - name: Web image
+        run: docker build -t sandesh-web:ci --build-arg NEXT_PUBLIC_API_URL=/api apps/web
+
   ci:
     name: CI
     if: always()
-    needs: [api-lint, api-security, api-test, api-migrations, web]
+    needs: [api-lint, api-security, api-test, api-migrations, web, images]
     runs-on: ubuntu-latest
     steps:
       # Single required status check for branch protection: stays green only if
