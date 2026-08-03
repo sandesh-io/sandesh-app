@@ -1,0 +1,203 @@
+require "rails_helper"
+
+RSpec.describe Meta::EmbeddedSignup do
+  let(:workspace) { create(:workspace) }
+  let(:waba_id) { "77770001" }
+  let(:phone_number_id) { "88880001" }
+
+  before do
+    ENV["META_APP_ID"] = "app-123"
+    ENV["META_APP_SECRET"] = "app-secret"
+  end
+
+  after do
+    ENV.delete("META_APP_ID")
+    ENV.delete("META_APP_SECRET")
+  end
+
+  def stub_exchange(token: "BISU-token")
+    stub_request(:get, "https://graph.facebook.com/v25.0/oauth/access_token")
+      .with(query: { client_id: "app-123", client_secret: "app-secret", code: "one-time-code" })
+      .to_return(status: 200, body: { access_token: token }.to_json)
+  end
+
+  def stub_debug_token(scopes: Meta::EmbeddedSignup::REQUIRED_SCOPES, targets: [ "77770001" ], valid: true)
+    stub_request(:get, "https://graph.facebook.com/v25.0/debug_token")
+      .with(query: { input_token: "BISU-token" })
+      .to_return(status: 200, body: {
+        data: {
+          is_valid: valid,
+          user_id: "sysuser-9",
+          scopes:,
+          granular_scopes: [ { scope: "whatsapp_business_management", target_ids: targets } ]
+        }
+      }.to_json)
+  end
+
+  def stub_waba
+    stub_request(:get, "https://graph.facebook.com/v25.0/#{waba_id}")
+      .with(query: hash_including("fields"))
+      .to_return(status: 200, body: {
+        id: waba_id,
+        name: "Bright Coffee WABA",
+        account_review_status: "APPROVED",
+        owner_business_info: { id: "biz-42", name: "Bright Coffee Pty Ltd" }
+      }.to_json)
+  end
+
+  def stub_subscribe
+    stub_request(:post, "https://graph.facebook.com/v25.0/#{waba_id}/subscribed_apps")
+      .to_return(status: 200, body: { success: true }.to_json)
+  end
+
+  def run
+    described_class.call(workspace:, code: "one-time-code", waba_id:, phone_number_id:)
+  end
+
+  it "exchanges the code, subscribes the WABA to webhooks and connects the workspace" do
+    stub_exchange
+    stub_debug_token
+    stub_waba
+    subscribe = stub_subscribe
+
+    result = run
+
+    expect(result.ok?).to be(true)
+    # Without this subscription Meta never delivers a webhook for the customer's
+    # WABA — the connection would look perfect and the inbox would stay empty.
+    expect(subscribe).to have_been_requested.once
+
+    ws = workspace.reload
+    expect(ws).to have_attributes(
+      access_token: "BISU-token",
+      waba_id: waba_id,
+      phone_number_id: phone_number_id,
+      meta_business_id: "biz-42",
+      meta_business_name: "Bright Coffee Pty Ltd",
+      meta_system_user_id: "sysuser-9",
+      account_review_status: "APPROVED",
+      token_source: "embedded_signup",
+      connection_status: "connected",
+      force_mock: false
+    )
+    expect(ws.connected_at).to be_present
+    expect(ws.connection_error).to be_nil
+    # The default line mirrors the new Meta id, so inbound webhooks route from
+    # the first message rather than after the first sync.
+    expect(ws.default_phone_number.meta_phone_number_id).to eq(phone_number_id)
+  end
+
+  it "queues the initial sync" do
+    stub_exchange
+    stub_debug_token
+    stub_waba
+    stub_subscribe
+
+    expect { run }.to have_enqueued_job(ConnectionSyncJob).with(workspace.id)
+  end
+
+  describe "trusting the browser's claims" do
+    # The waba_id and phone_number_id arrive from the customer's browser. Without
+    # the debug_token check, any signed-in user could POST a stranger's WABA id
+    # and read their templates and numbers.
+    it "refuses a WABA the token was never granted" do
+      stub_exchange
+      stub_debug_token(targets: [ "99990000" ])
+      waba = stub_waba
+
+      result = run
+
+      expect(result.ok?).to be(false)
+      expect(result.error).to match(/doesn't grant access/)
+      expect(waba).not_to have_been_requested
+      expect(workspace.reload.access_token).to be_nil
+    end
+
+    it "refuses a token with no granular scopes to check against" do
+      stub_exchange
+      stub_debug_token(targets: [])
+
+      expect(run.ok?).to be(false)
+      expect(workspace.reload.access_token).to be_nil
+    end
+
+    it "refuses a token missing a required permission" do
+      stub_exchange
+      stub_debug_token(scopes: [ "whatsapp_business_messaging" ])
+
+      result = run
+
+      expect(result.error).to match(/missing permissions/)
+      expect(workspace.reload.access_token).to be_nil
+    end
+
+    it "refuses a token Meta reports as invalid" do
+      stub_exchange
+      stub_debug_token(valid: false)
+
+      expect(run.ok?).to be(false)
+      expect(workspace.reload.access_token).to be_nil
+    end
+  end
+
+  describe "cross-tenant claims" do
+    it "refuses a phone number another workspace already holds" do
+      other = create(:workspace)
+      create(:phone_number, workspace: other, meta_phone_number_id: phone_number_id)
+
+      result = run
+
+      expect(result.error).to match(/already connected to another/)
+      # Rejected before any network call: nothing is spent on a doomed exchange.
+      expect(workspace.reload.access_token).to be_nil
+      expect(workspace.connection_status).to eq("not_connected")
+    end
+
+    it "refuses a WABA another workspace already holds" do
+      create(:workspace, waba_id: waba_id)
+
+      expect(run.error).to match(/already connected to another/)
+    end
+  end
+
+  describe "failures" do
+    it "leaves no partial credentials when the WABA lookup fails" do
+      stub_exchange
+      stub_debug_token
+      stub_request(:get, "https://graph.facebook.com/v25.0/#{waba_id}")
+        .with(query: hash_including("fields"))
+        .to_return(status: 400, body: { error: { message: "Unsupported get request", code: 100 } }.to_json)
+
+      result = run
+
+      expect(result.ok?).to be(false)
+      ws = workspace.reload
+      expect(ws.access_token).to be_nil
+      expect(ws.waba_id).to be_nil
+      expect(ws.connection_status).to eq("not_connected")
+      expect(ws.connection_error).to match(/Unsupported get request/)
+    end
+
+    it "leaves a working connection connected when a RECONNECT fails" do
+      workspace.update!(access_token: "old-token", waba_id: "old-waba", connection_status: "connected")
+      stub_request(:get, "https://graph.facebook.com/v25.0/oauth/access_token")
+        .with(query: hash_including({}))
+        .to_return(status: 400, body: { error: { message: "Invalid verification code format." } }.to_json)
+
+      result = run
+
+      expect(result.ok?).to be(false)
+      ws = workspace.reload
+      # A failed reconnect is not a disconnection — the old credentials still send.
+      expect(ws.access_token).to eq("old-token")
+      expect(ws.connection_status).to eq("connected")
+      expect(ws.connection_error).to match(/Invalid verification code/)
+    end
+
+    it "refuses to run at all without a Meta app configured" do
+      ENV.delete("META_APP_ID")
+
+      expect(run.error).to match(/isn't configured/)
+    end
+  end
+end

@@ -39,7 +39,12 @@ module Whatsapp
 
     def fetch_all
       rows = []
-      url = "https://graph.facebook.com/#{@credentials.graph_version}/#{@workspace.waba_id}/phone_numbers?fields=id,display_phone_number,verified_name,quality_rating"
+      # Field list verified against Meta's phone-number reference on 2026-08-03.
+      # Deliberately omits messaging_limit_tier — Meta deprecated it and the
+      # replacement name didn't reconfirm; an unknown field name in `fields=`
+      # fails the WHOLE request with error 100, taking every number with it.
+      url = "https://graph.facebook.com/#{@credentials.graph_version}/#{@workspace.waba_id}/phone_numbers" \
+            "?fields=id,display_phone_number,verified_name,quality_rating,code_verification_status,status,name_status"
       MAX_PAGES.times do
         json = fetch(url)
         return json if json.is_a?(Result)
@@ -88,6 +93,12 @@ module Whatsapp
         number.display_phone_number = row["display_phone_number"].presence || number.display_phone_number
         number.display_name ||= row["verified_name"].presence
         number.quality_rating = row["quality_rating"].presence
+        number.code_verification_status = row["code_verification_status"].presence
+        number.name_status = row["name_status"].presence
+        # Meta's own status for the line (CONNECTED / PENDING / …). A number
+        # that isn't CONNECTED can't send or receive, however healthy the rest
+        # of the connection looks.
+        number.meta_status = row["status"].presence
         begin
           if number.save
             synced += 1

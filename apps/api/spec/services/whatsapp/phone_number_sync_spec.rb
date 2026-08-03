@@ -5,7 +5,8 @@ RSpec.describe Whatsapp::PhoneNumberSync do
     create(:workspace, :live, waba_id: "9001", phone_number_id: "555001", access_token: "ws-secret")
   end
   let(:endpoint) do
-    "https://graph.facebook.com/v25.0/9001/phone_numbers?fields=id,display_phone_number,verified_name,quality_rating"
+    "https://graph.facebook.com/v25.0/9001/phone_numbers" \
+      "?fields=id,display_phone_number,verified_name,quality_rating,code_verification_status,status,name_status"
   end
 
   it "mirrors the WABA's numbers: creates new lines and refreshes existing ones" do
@@ -13,8 +14,10 @@ RSpec.describe Whatsapp::PhoneNumberSync do
       .with(headers: { "Authorization" => "Bearer ws-secret" })
       .to_return(status: 200, body: {
         data: [
-          { id: "555001", display_phone_number: "+61 400 111 111", verified_name: "Sandesh Main", quality_rating: "GREEN" },
-          { id: "555002", display_phone_number: "+61 400 222 222", verified_name: "Sandesh Support", quality_rating: "GREEN" }
+          { id: "555001", display_phone_number: "+61 400 111 111", verified_name: "Sandesh Main", quality_rating: "GREEN",
+            code_verification_status: "VERIFIED", status: "CONNECTED", name_status: "APPROVED" },
+          { id: "555002", display_phone_number: "+61 400 222 222", verified_name: "Sandesh Support", quality_rating: "GREEN",
+            code_verification_status: "VERIFIED", status: "PENDING", name_status: "PENDING_REVIEW" }
         ]
       }.to_json)
 
@@ -35,7 +38,12 @@ RSpec.describe Whatsapp::PhoneNumberSync do
       display_phone_number: "+61 400 222 222",
       display_name: "Sandesh Support",
       purpose: "shared",
-      assigned_user_id: nil
+      assigned_user_id: nil,
+      # Meta's own per-line facts ride along: a line can be synced and still
+      # not be CONNECTED, which is the difference between visible and usable.
+      meta_status: "PENDING",
+      code_verification_status: "VERIFIED",
+      name_status: "PENDING_REVIEW"
     )
   end
 
