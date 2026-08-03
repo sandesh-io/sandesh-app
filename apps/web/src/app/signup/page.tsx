@@ -30,7 +30,9 @@ export default function SignupPage() {
         body: JSON.stringify({ name, business_name: businessName, email, password }),
       });
       storeSession(res.token, res.user);
-      router.replace("/");
+      // Straight to the gate: a brand-new workspace has no WhatsApp connection,
+      // so the dashboard would only bounce them here anyway.
+      router.replace("/onboarding");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Signup failed.");
       setSubmitting(false);

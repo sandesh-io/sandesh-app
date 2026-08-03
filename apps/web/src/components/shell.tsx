@@ -63,6 +63,10 @@ const NAV = [
 
 const PUBLIC_PATHS = ["/login", "/signup"];
 
+// Signed in, but no chrome: the onboarding gate is the whole screen. Rendering
+// the sidebar here would offer nav links that immediately bounce back.
+const ONBOARDING_PATH = "/onboarding";
+
 // Initials for the avatar — first + last word, uppercased.
 function initials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -92,6 +96,7 @@ export function Shell({ children }: { children: ReactNode }) {
   // The operator console (/admin) ships its own chrome + auth — stay out of its way.
   const isAdmin = pathname.startsWith("/admin");
   const isPublic = PUBLIC_PATHS.includes(pathname) || pathname.startsWith("/join/");
+  const isOnboarding = pathname === ONBOARDING_PATH;
   const [ready, setReady] = useState(false);
   const [mode, setMode] = useState<"mock" | "live" | null>(null);
   const [user, setUser] = useState<{ name: string; email: string } | null>(null);
@@ -109,9 +114,16 @@ export function Shell({ children }: { children: ReactNode }) {
     setUser(getStoredUser());
     setReady(true);
     api<Settings>("/v1/settings")
-      .then((s) => setMode(s.mode))
+      .then((s) => {
+        setMode(s.mode);
+        // A workspace with no connection has no numbers, no templates and
+        // nobody to message — every screen behind the gate would be empty and
+        // every action would fail. `needs_onboarding` is false the moment they
+        // connect OR explicitly choose demo mode, so nobody is asked twice.
+        if (s.needs_onboarding && !isOnboarding) router.replace(ONBOARDING_PATH);
+      })
       .catch(() => setMode(null));
-  }, [isAdmin, isPublic, pathname, router]);
+  }, [isAdmin, isPublic, isOnboarding, pathname, router]);
 
   function signOut() {
     clearSession();
@@ -125,6 +137,8 @@ export function Shell({ children }: { children: ReactNode }) {
   }
 
   if (!ready) return null;
+
+  if (isOnboarding) return <main className="mx-auto w-full max-w-6xl px-4">{children}</main>;
 
   const isActive = (href: string) => (href === "/" ? pathname === "/" : pathname.startsWith(href));
 

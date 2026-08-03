@@ -6,11 +6,13 @@ import { api } from "@/lib/api";
 import { ActivityChart } from "@/components/activity-chart";
 import { formatUsd } from "@/components/phone-preview";
 import { Badge, Button, Card, EmptyState, ErrorRetry, PageSkeleton, StatCard, StatStrip } from "@/components/ui";
-import { Summary } from "@/lib/types";
+import { ConnectWhatsappButton } from "@/components/connect-whatsapp";
+import { Connection, Summary } from "@/lib/types";
 import { statusBadge } from "./campaigns/page";
 
 export default function DashboardPage() {
   const [data, setData] = useState<Summary | null>(null);
+  const [connection, setConnection] = useState<Connection | null>(null);
   const [name, setName] = useState<string>("");
   const [error, setError] = useState<string | null>(null);
 
@@ -22,6 +24,9 @@ export default function DashboardPage() {
   useEffect(() => {
     load();
     api<{ user: { name: string } }>("/v1/auth/me").then((r) => setName(r.user.name.split(" ")[0])).catch(() => {});
+    // Separate from the 5s summary poll: connection state changes on webhooks
+    // and failed sends, not on message counts.
+    api<Connection>("/v1/connection").then(setConnection).catch(() => {});
     const t = setInterval(load, 5000);
     return () => clearInterval(t);
   }, [load]);
@@ -48,6 +53,23 @@ export default function DashboardPage() {
           <Link href="/campaigns/new"><Button variant="primary">New campaign</Button></Link>
         </div>
       </div>
+
+      {/* Connection lost is the one thing that makes every other number on this
+          page a lie — nothing will send until it's fixed, so it goes first. */}
+      {connection && (connection.connection_state === "connection_lost" || connection.connection_state === "disconnected") && (
+        <Card className="mb-6 border-danger-soft">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="min-w-0 flex-1">
+              <h2 className="font-[family-name:var(--font-display)] text-lg font-bold text-danger">WhatsApp connection lost</h2>
+              <p className="mt-1 max-w-prose text-sm leading-relaxed text-ink-secondary">
+                {connection.connection_error ?? "Meta is no longer accepting this connection."} Messages won&apos;t send
+                until you reconnect. Your contacts, conversations and templates are untouched.
+              </p>
+            </div>
+            <ConnectWhatsappButton connection={connection} onConnected={setConnection} />
+          </div>
+        </Card>
+      )}
 
       {/* KPI bubbles */}
       <StatStrip>
