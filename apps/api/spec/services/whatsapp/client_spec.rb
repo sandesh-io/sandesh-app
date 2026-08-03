@@ -120,6 +120,36 @@ RSpec.describe Whatsapp::Client do
     end
   end
 
+  # Meta publishes no expiry for a business integration system user token, so a
+  # rejected send IS the expiry signal (docs/TECH_PROVIDER.md).
+  describe "a token Meta rejects" do
+    let(:workspace) { create(:workspace, :live, phone_number_id: "555001", access_token: "ws-secret") }
+    let(:contact) { create(:contact, workspace:) }
+    let!(:owner) { create(:user, workspace:, role: "owner") }
+
+    before do
+      stub_request(:post, "https://graph.facebook.com/v25.0/555001/messages")
+        .to_return(status: 401, body: {
+          error: { code: 190, message: "Error validating access token: Session has expired" }
+        }.to_json)
+    end
+
+    it "flags the connection lost and tells the owner, instead of failing message by message" do
+      result = described_class.for(workspace.default_phone_number).send_text(contact:, body: "hi")
+
+      expect(result.ok?).to be(false)
+      expect(workspace.reload.connection_state).to eq("connection_lost")
+      expect(owner.notifications.last.title).to eq("WhatsApp connection lost")
+    end
+
+    it "notifies once, not once per message in a blast" do
+      client = described_class.for(workspace.default_phone_number)
+      3.times { client.send_text(contact:, body: "hi") }
+
+      expect(owner.notifications.where(title: "WhatsApp connection lost").count).to eq(1)
+    end
+  end
+
   it "mock workspaces never touch the network" do
     workspace = create(:workspace)
     contact = create(:contact, workspace:)

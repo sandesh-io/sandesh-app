@@ -4,6 +4,26 @@ class WebhookProcessJob < ApplicationJob
   queue_as :webhooks
   retry_on StandardError, wait: :polynomially_longer, attempts: 5
 
+  # WABA-level events. These carry no `metadata.phone_number_id`, so they route
+  # by the WABA id Meta puts in `entry.id` instead of by phone number — the
+  # SECOND documented exception to "never resolve a workspace outside
+  # current_user.workspace" (see CLAUDE.md). Field names and payload shapes
+  # verified against Meta's webhook reference on 2026-08-03.
+  ACCOUNT_FIELDS = %w[account_update phone_number_quality_update phone_number_name_update].freeze
+
+  # The customer's WhatsApp account is no longer reachable through Sandesh:
+  # they removed the app, offboarded, deleted the account, or Meta banned it.
+  # Credentials stay on the row — reconnecting must not cost them their data.
+  CONNECTION_LOST_EVENTS = {
+    "PARTNER_REMOVED" => "This WhatsApp Business Account was disconnected from Sandesh.",
+    "PARTNER_APP_UNINSTALLED" => "Sandesh was removed from this WhatsApp Business Account.",
+    "ACCOUNT_OFFBOARDED" => "This WhatsApp Business Account was offboarded at Meta.",
+    "ACCOUNT_DELETED" => "This WhatsApp Business Account was deleted at Meta.",
+    "DISABLED_UPDATE" => "Meta has disabled this WhatsApp Business Account."
+  }.freeze
+
+  RECONNECTED_EVENTS = %w[PARTNER_ADDED PARTNER_APP_INSTALLED ACCOUNT_RECONNECTED].freeze
+
   def perform(webhook_event_id)
     event = WebhookEvent.find(webhook_event_id)
     return if event.processed_at.present?
@@ -13,6 +33,11 @@ class WebhookProcessJob < ApplicationJob
       Array(entry["changes"]).each do |change|
         if change["field"] == "message_template_status_update"
           process_template_status(change["value"] || {})
+          next
+        end
+
+        if ACCOUNT_FIELDS.include?(change["field"])
+          process_account_change(entry["id"].to_s, change["field"], change["value"] || {})
           next
         end
 
@@ -80,6 +105,81 @@ class WebhookProcessJob < ApplicationJob
 
     candidates = Workspace.where(phone_number_id: nil, force_mock: false).limit(2).to_a
     candidates.first if candidates.one?
+  end
+
+  # Account-level events, routed by the WABA id in entry.id. No match → drop it:
+  # these events name no phone number, so there is nothing to guess with, and
+  # guessing a tenant here would flip the wrong customer's connection off.
+  def process_account_change(waba_id, field, value)
+    workspace = waba_id.presence && Workspace.find_by(waba_id: waba_id)
+    return if workspace.nil?
+
+    case field
+    when "account_update" then apply_account_update(workspace, value)
+    when "phone_number_quality_update" then apply_quality_update(workspace, value)
+    when "phone_number_name_update" then apply_name_update(workspace, value)
+    end
+  end
+
+  def apply_account_update(workspace, value)
+    event = value["event"].to_s
+
+    if (reason = CONNECTION_LOST_EVENTS[event])
+      detail = value.dig("ban_info", "waba_ban_state").presence ||
+               value.dig("disconnection_info", "reason").presence
+      workspace.connection_lost!([ reason, detail ].compact.join(" ").strip)
+      notify(workspace, "WhatsApp disconnected", "#{reason} Reconnect in Settings to keep sending.")
+      return
+    end
+
+    if RECONNECTED_EVENTS.include?(event) && workspace.connection_status == "connection_lost"
+      workspace.update!(connection_status: "connected", connection_error: nil)
+      return
+    end
+
+    # A violation or restriction is not a disconnection — messages still send.
+    # It is, however, exactly the kind of thing an owner must hear about before
+    # the next campaign makes it worse.
+    case event
+    when "ACCOUNT_VIOLATION"
+      notify(workspace, "WhatsApp policy violation",
+             "Meta flagged a policy violation on your WhatsApp Business Account: " \
+             "#{value.dig('violation_info', 'violation_type').presence || 'see WhatsApp Manager'}.")
+    when "ACCOUNT_RESTRICTION"
+      types = Array(value["restriction_info"]).filter_map { |r| r["restriction_type"] }.uniq
+      notify(workspace, "WhatsApp account restricted",
+             "Meta placed a restriction on your account#{" (#{types.to_sentence})" if types.any?}.")
+    end
+  end
+
+  # Meta's per-line tier changes. `current_limit` is being phased out in favour
+  # of max_daily_conversations_per_business — read the new name first, fall back
+  # while both are shipping.
+  def apply_quality_update(workspace, value)
+    line = line_by_display_number(workspace, value["display_phone_number"]) or return
+    tier = value["max_daily_conversations_per_business"].presence || value["current_limit"].presence
+    line.update!(messaging_tier: tier) if tier
+  end
+
+  def apply_name_update(workspace, value)
+    line = line_by_display_number(workspace, value["display_phone_number"]) or return
+
+    updates = { name_status: value["decision"].presence }.compact
+    # Only an approved name is the name customers actually see.
+    updates[:display_name] = value["requested_verified_name"] if value["decision"] == "APPROVED" && value["requested_verified_name"].present?
+    line.update!(updates) if updates.any?
+  end
+
+  # Webhooks send bare digits ("15550783881"); the Graph phone-numbers endpoint
+  # sends formatted ("+1 555 078 3881"). Compare on digits or nothing matches.
+  def line_by_display_number(workspace, display_phone_number)
+    digits = display_phone_number.to_s.gsub(/\D/, "").presence or return nil
+
+    workspace.phone_numbers.detect { |n| n.display_phone_number.to_s.gsub(/\D/, "") == digits }
+  end
+
+  def notify(workspace, title, body)
+    Notification.broadcast(workspace:, kind: "system", title:, body:, link: "/settings")
   end
 
   # Meta's template review verdicts: {event, message_template_id, reason}.

@@ -8,6 +8,9 @@ module Whatsapp
   class Client
     OPEN_TIMEOUT = 5
     READ_TIMEOUT = 15
+    # Meta's "access token expired or invalid" — the connection is dead, not the
+    # message. See Whatsapp::Error::TERMINAL.
+    TOKEN_INVALID = 190
 
     Result = Data.define(:ok, :wa_message_id, :error, :error_code) do
       def ok? = ok
@@ -146,11 +149,31 @@ module Whatsapp
         code = json.dig("error", "code")
         raw = json.dig("error", "message") || "HTTP #{response.code}"
         verdict = Whatsapp::Error.interpret(code, raw)
+        flag_connection_lost(verdict.copy) if code.to_i == TOKEN_INVALID
         Result.new(ok: false, wa_message_id: nil, error: verdict.copy, error_code: code)
       end
     rescue Timeout::Error, SystemCallError, OpenSSL::SSL::SSLError => e
       # error_code nil + ok false ⇒ retryable (transient network trouble).
       Result.new(ok: false, wa_message_id: nil, error: "Network error reaching WhatsApp: #{e.class}", error_code: nil)
+    end
+
+    # Meta publishes no expiry for a business integration system user token and
+    # documents no revocation mechanics (docs/TECH_PROVIDER.md), so a rejected
+    # send IS the expiry signal. Surfacing it here means the owner sees
+    # "Connection lost" instead of watching campaigns fail one message at a time.
+    #
+    # Never raises: a bookkeeping failure must not turn a reportable send error
+    # into a crashed job that Meta's own retries then duplicate.
+    def flag_connection_lost(reason)
+      return if @workspace.connection_status == "connection_lost"
+
+      @workspace.connection_lost!(reason)
+      Notification.broadcast(workspace: @workspace, kind: "system",
+                             title: "WhatsApp connection lost",
+                             body: "#{reason} Messages won't send until you reconnect.",
+                             link: "/settings")
+    rescue StandardError => e
+      Rails.logger.error("Whatsapp::Client: couldn't flag connection loss for workspace #{@workspace.id}: #{e.class}")
     end
   end
 end
