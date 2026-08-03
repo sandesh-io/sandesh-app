@@ -17,13 +17,63 @@ point before that date. Re-check before acting on anything here.
 | Phase | State |
 |---|---|
 | 0 · ENV credentials bound to one workspace | **done** — `WHATSAPP_ENV_WORKSPACE_ID`, see [GO_LIVE.md](GO_LIVE.md) |
-| 1 · Business Verification + App Review | **in progress** — this document |
-| 2 · Connection state machine (replaces `workspaces.mode`) | not started |
-| 3 · Embedded Signup v4 + token exchange + WABA-keyed webhook routing | not started |
+| 1 · Business Verification + App Review | **blocked on the open decisions below** — no code left to write |
+| 2 · Connection lifecycle (alongside `workspaces.mode`, which stays derived) | **done** — `workspaces.connection_status`, `Workspace#connection_state` |
+| 3 · Embedded Signup v4 + token exchange + WABA-keyed webhook routing | **done** — [`Meta::EmbeddedSignup`](../apps/api/app/services/meta/embedded_signup.rb) |
 | 4 · `wabas` table, `Workspace 1:N WABA` | deferred until a second WABA is real |
 
 App lifecycle callbacks (deauthorize, data deletion) are **built** — endpoints
 below.
+
+## The onboarding flow, as built
+
+Signup → `/onboarding` gate → **Connect WhatsApp** → Meta Embedded Signup →
+one-time code → server-side exchange → connected dashboard.
+
+| Step | Where |
+|---|---|
+| Browser: FB Login for Business, `response_type: code`, `WA_EMBEDDED_SIGNUP` postMessage | [`meta-signup.ts`](../apps/web/src/lib/meta-signup.ts) |
+| `POST /v1/connection/embedded_signup` (owner-only) | [`V1::ConnectionController`](../apps/api/app/controllers/v1/connection_controller.rb) |
+| Code → BISU | [`Meta::TokenExchange`](../apps/api/app/services/meta/token_exchange.rb) |
+| **Verify the grant**, read the WABA, `POST /{waba}/subscribed_apps`, persist | [`Meta::EmbeddedSignup`](../apps/api/app/services/meta/embedded_signup.rb) |
+| Initial sync: numbers → `/register` → templates → business profile | [`ConnectionSyncJob`](../apps/api/app/jobs/connection_sync_job.rb) |
+| Connection loss: `account_update` webhook, Cloud API error 190, failed verify | [`WebhookProcessJob`](../apps/api/app/jobs/webhook_process_job.rb), [`Whatsapp::Client`](../apps/api/app/services/whatsapp/client.rb) |
+
+Three things in there are load-bearing and easy to lose in a refactor:
+
+1. **`verify_grant` is the security gate.** The `waba_id` and `phone_number_id`
+   arrive from the customer's browser and are attacker-controlled. `debug_token`
+   is what proves the issued token actually manages the claimed WABA. Without
+   it, any signed-in user could POST a stranger's WABA id and read their
+   templates and numbers. Absent granular scopes fail closed.
+2. **`subscribed_apps` is not optional.** Skip it and Meta delivers no webhooks
+   for the customer's WABA at all — the connection looks perfect and the inbox
+   stays permanently empty.
+3. **`POST /{phone_number_id}/register` is what makes a number able to send.** A
+   line can be synced, displayed, and quality-rated while still being unable to
+   deliver a single message.
+
+### Before App Review: the simulated path
+
+[`Meta::MockEmbeddedSignup`](../apps/api/app/services/meta/mock_embedded_signup.rb)
+fabricates a WABA and runs the same persist + sync code path. It is offered
+**only** when `META_APP_ID`/`META_APP_SECRET` are unset — a server that can
+connect for real never hands anyone a fabricated "connected" badge. It pins
+`force_mock`, and Settings refuses to unpin it, because leaving demo mode on a
+fabricated token would make `live?` true and point every send at the real Graph
+API with credentials Meta has never seen.
+
+This exists precisely because of the ordering problem below: App Review wants a
+screen recording of a working integration, so the integration has to be
+buildable and demonstrable first.
+
+### Environment
+
+`apps/api/.env` — `META_APP_ID`, and `META_APP_SECRET` (defaults to
+`WHATSAPP_APP_SECRET`; one Meta app, one secret).
+`apps/web/.env` — `NEXT_PUBLIC_META_APP_ID`, `NEXT_PUBLIC_META_CONFIG_ID` (the
+Facebook Login for Business configuration id), optional
+`NEXT_PUBLIC_META_GRAPH_VERSION`. Leave all of them unset for the simulated path.
 
 ## The two requirements
 
@@ -82,6 +132,23 @@ designed from webhook signals rather than from a documented TTL.
 Practical consequence: name the column `business_token` or
 `business_integration_token`, not `system_user_token` — the original proposal
 used the wrong token type's name.
+
+**As built**, the BISU lands in the existing `workspaces.access_token` column
+(encrypted) rather than a new one, so `Whatsapp::Credentials` resolution and
+every send path stay untouched; `workspaces.token_source` records that it came
+from Embedded Signup rather than a paste. Since Meta publishes no expiry, the
+revocation-handling job is replaced by three live signals — Cloud API error 190
+on send, a failed `POST /v1/connection/verify`, and the `account_update`
+webhook. Any of them flips `connection_status` to `connection_lost` and notifies
+the owner; **credentials stay on the row**, so reconnecting never costs the
+customer their contacts, conversations or templates.
+
+One thing did not resolve: the deauthorize callback carries a Facebook *user*
+id, while Embedded Signup only exposes a system-user id (`debug_token`'s
+`user_id`, stored as `meta_system_user_id`). Whether the two can ever be matched
+is unverified, so `MetaUserRequest` deauthorize records are still not linked to
+a workspace, and connection loss is detected from the three signals above rather
+than from that callback.
 
 ## Limits and deadlines
 

@@ -22,7 +22,12 @@ Rails.application.routes.draw do
       member { patch :read }
       collection { post :read_all }
     end
+    get "connection", to: "connection#show"
     post "connection/verify", to: "connection#verify"
+    # Embedded Signup (docs/TECH_PROVIDER.md Phase 3). `simulate` stands in
+    # while this server has no Meta app configured.
+    post "connection/embedded_signup", to: "connection#embedded_signup"
+    post "connection/simulate", to: "connection#simulate"
     resources :phone_numbers, only: %i[index create update destroy] do
       collection { post :sync }
     end

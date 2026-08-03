@@ -1,0 +1,60 @@
+module Connections
+  # The connection card, shared by GET /v1/connection, the Embedded Signup
+  # endpoints and Settings. One shape so the onboarding gate, the dashboard and
+  # Settings can never disagree about whether a workspace is connected.
+  #
+  # Never includes the access token. `has_token` is the only thing the browser
+  # gets to know about it.
+  module Serializer
+    def self.call(workspace)
+      credentials = workspace.credentials
+      {
+        connection_state: workspace.connection_state,
+        connection_status: workspace.connection_status,
+        needs_onboarding: workspace.needs_onboarding?,
+        token_source: workspace.token_source,
+        connected_at: workspace.connected_at,
+        connection_error: workspace.connection_error,
+        token_verified_at: workspace.token_verified_at,
+
+        meta_business_id: workspace.meta_business_id.to_s,
+        meta_business_name: workspace.meta_business_name.to_s,
+        account_review_status: workspace.account_review_status.to_s,
+        waba_id: credentials.waba_id.to_s,
+        business_phone_number: workspace.business_phone_number.to_s,
+        quality_rating: workspace.quality_rating,
+
+        mode: workspace.live? ? "live" : "mock",
+        force_mock: workspace.force_mock,
+        # Connected, but to nothing. The UI must not offer to "go live" on a
+        # fabricated token.
+        simulated: workspace.simulated_connection?,
+        has_token: credentials.access_token.present?,
+        connection_source: Whatsapp::Credentials.source_for(workspace),
+
+        # Which button the UI may offer. Exactly one of these is true on any
+        # given server: the simulation exists only while the real flow can't run.
+        embedded_signup_available: Meta::Graph.configured?,
+        simulated_signup_available: Meta::MockEmbeddedSignup.available?,
+
+        phone_numbers: workspace.phone_numbers.order(:id).map { |n| line(n) }
+      }
+    end
+
+    def self.line(number)
+      {
+        id: number.id,
+        label: number.label,
+        display_phone_number: number.display_phone_number.to_s,
+        meta_phone_number_id: number.meta_phone_number_id.to_s,
+        purpose: number.purpose,
+        quality_rating: number.quality_rating,
+        meta_status: number.meta_status,
+        code_verification_status: number.code_verification_status,
+        # Synced from Meta but never registered on the Cloud API = visible in
+        # the UI and unable to send. Worth showing, not hiding.
+        registered: number.registered_at.present?
+      }
+    end
+  end
+end

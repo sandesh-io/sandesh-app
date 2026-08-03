@@ -181,16 +181,61 @@ export interface Summary {
   recent_campaigns: Pick<Campaign, "id" | "name" | "status" | "created_at" | "counts">[];
 }
 
-export interface Settings {
-  mode: "mock" | "live";
-  force_mock: boolean;
-  phone_number_id: string;
+/** How far the workspace got through connecting — NOT which transport sends. */
+export type ConnectionState =
+  | "not_connected"
+  | "connecting"
+  | "connected"
+  | "connection_lost"
+  | "disconnected";
+
+/** One WhatsApp line as the connection card shows it. */
+export interface ConnectionLine {
+  id: number;
+  label: string;
+  display_phone_number: string;
+  meta_phone_number_id: string;
+  purpose: "shared" | "personal" | "campaign";
+  quality_rating: "GREEN" | "YELLOW" | "RED" | null;
+  meta_status: string | null;
+  code_verification_status: string | null;
+  /** Synced from Meta but not registered on the Cloud API = visible and unable to send. */
+  registered: boolean;
+}
+
+/** GET /v1/connection — also merged into GET /v1/settings so the two agree. */
+export interface Connection {
+  connection_state: ConnectionState;
+  connection_status: ConnectionState;
+  needs_onboarding: boolean;
+  token_source: "manual" | "embedded_signup";
+  connected_at: string | null;
+  connection_error: string | null;
+  token_verified_at: string | null;
+
+  meta_business_id: string;
+  meta_business_name: string;
+  account_review_status: string;
   waba_id: string;
   business_phone_number: string;
+  quality_rating: "GREEN" | "YELLOW" | "RED" | "UNKNOWN";
+
+  mode: "mock" | "live";
+  force_mock: boolean;
+  /** Connected, but to a fabricated WhatsApp Business Account — never offer "go live". */
+  simulated: boolean;
   has_token: boolean;
   connection_source: "workspace" | "environment" | "none";
-  token_verified_at: string | null;
-  quality_rating: "GREEN" | "YELLOW" | "RED" | "UNKNOWN";
+
+  /** Exactly one of these is true on any given server. */
+  embedded_signup_available: boolean;
+  simulated_signup_available: boolean;
+
+  phone_numbers: ConnectionLine[];
+}
+
+export interface Settings extends Connection {
+  phone_number_id: string;
   messaging_tier: string;
   auto_reply_enabled: boolean;
   business_profile: string;

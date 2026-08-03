@@ -16,8 +16,11 @@ DB: `sandesh_development` / `sandesh_test`.
 
 **Auth + tenancy (Phase-2, live):** Bearer token (Rails `signed_id`, 30-day expiry) via
 `POST /v1/auth/login|signup`; every `/v1` endpoint requires it and is scoped to
-`current_user.workspace` — never `Workspace.first` in app code (webhook routing via
-`PhoneNumber.find_by(meta_phone_number_id: metadata.phone_number_id)` is the one exception).
+`current_user.workspace` — never `Workspace.first` in app code. Webhook routing is the only
+exception, in exactly two forms: message/status events by
+`PhoneNumber.find_by(meta_phone_number_id: metadata.phone_number_id)`, and WABA-level events
+(`account_update`, `phone_number_*_update`, which carry no phone number) by
+`Workspace.find_by(waba_id: entry.id)`. Both fail closed — no match means drop it, never guess.
 Dev login: `owner@sandesh.dev` / `password1234`.
 FE stores the token in localStorage (`src/lib/api.ts`), 401 → redirect `/login`.
 

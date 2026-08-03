@@ -20,10 +20,12 @@ import {
   TextInput,
   useToast,
 } from "@/components/ui";
+import { ConnectWhatsappButton, ConnectionSummary } from "@/components/connect-whatsapp";
 import {
   Account,
   AutoReplyRule,
   ConnectionResult,
+  ConnectionState,
   InboxVisibility,
   PendingInvite,
   PhoneNumber,
@@ -442,6 +444,22 @@ const SOURCE_LABEL: Record<Settings["connection_source"], string> = {
   none: "Not connected",
 };
 
+const STATE_LABEL: Record<ConnectionState, string> = {
+  not_connected: "Not connected",
+  connecting: "Connecting…",
+  connected: "Connected",
+  connection_lost: "Connection lost",
+  disconnected: "Disconnected",
+};
+
+const STATE_BADGE: Record<ConnectionState, "success" | "warning" | "danger" | "default"> = {
+  not_connected: "default",
+  connecting: "warning",
+  connected: "success",
+  connection_lost: "danger",
+  disconnected: "danger",
+};
+
 function WhatsappSection({ settings, onSaved }: { settings: Settings; onSaved: (s: Settings) => void }) {
   const toast = useToast();
 
@@ -543,63 +561,35 @@ function WhatsappSection({ settings, onSaved }: { settings: Settings; onSaved: (
     <div className="space-y-6">
       <Card>
         <div className="mb-5 flex items-start justify-between gap-4">
-          <SectionHeading title="Connection" description="Your link to the WhatsApp Business Platform. Credentials are stored per workspace; the access token is write-only and never shown again." />
-          {settings.mode === "live" ? <Badge variant="accent">● Live</Badge> : <Badge variant="default">● Demo mode</Badge>}
-        </div>
-
-        <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Phone number ID" hint={fromEnv ? "Currently resolved from the server environment — saving a value here overrides it for this workspace." : undefined}>
-            <TextInput
-              value={phoneNumberId}
-              onChange={(e) => setPhoneNumberId(e.target.value)}
-              className="font-mono"
-              autoComplete="off"
-              spellCheck={false}
-            />
-          </Field>
-          <Field label="WABA ID" hint={fromEnv ? "Currently resolved from the server environment — saving a value here overrides it for this workspace." : undefined}>
-            <TextInput value={wabaId} onChange={(e) => setWabaId(e.target.value)} className="font-mono" autoComplete="off" spellCheck={false} />
-          </Field>
-        </div>
-
-        <div className="mt-4">
-          <Field label="Access token" hint="Never displayed once saved. Paste a new one to replace it.">
-            <TextInput
-              type="password"
-              value={token}
-              onChange={(e) => setToken(e.target.value)}
-              placeholder="Paste a new access token"
-              autoComplete="new-password"
-              spellCheck={false}
-            />
-          </Field>
-          <div className="mt-2 flex flex-wrap items-center gap-2">
-            {settings.has_token ? <Badge variant="success">Token stored</Badge> : <Badge variant="default">No token set</Badge>}
-            {fromEnv && <span className="text-xs text-ink-muted">Configured from server environment.</span>}
-            {settings.has_token && settings.connection_source === "workspace" && (
-              <button
-                onClick={removeToken}
-                disabled={saving}
-                className="readout min-h-[36px] rounded-full px-3 text-ink-muted transition-colors duration-150 hover:bg-hovered hover:text-danger disabled:opacity-50"
-              >
-                Remove token
-              </button>
-            )}
+          <SectionHeading title="Connection" description="Your link to the WhatsApp Business Platform. Your business stays the owner of the WhatsApp Business Account, and Meta bills you directly." />
+          <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+            <Badge variant={STATE_BADGE[settings.connection_state]}>{STATE_LABEL[settings.connection_state]}</Badge>
+            {settings.mode === "live" ? <Badge variant="accent">● Live</Badge> : <Badge variant="default">● Demo mode</Badge>}
           </div>
         </div>
 
-        {saveError && (
-          <p role="alert" className="mt-4 rounded-2xl bg-danger-soft px-3 py-2 text-sm font-medium text-danger">
-            {saveError}
+        {settings.connection_state === "connection_lost" && (
+          <p role="alert" className="mb-4 rounded-2xl bg-danger-soft px-3 py-2 text-sm font-medium text-danger">
+            {settings.connection_error ?? "Meta is no longer accepting this connection."} Reconnect to keep sending —
+            your contacts, conversations and templates are untouched.
           </p>
         )}
 
-        <div className="mt-4 flex items-center gap-3">
-          <Button variant="primary" onClick={saveConnection} loading={saving} disabled={!dirty}>
-            Save connection
-          </Button>
-          {!dirty && <span className="text-xs text-ink-muted">No changes to save.</span>}
-        </div>
+        {settings.connection_state === "connected" ? (
+          <>
+            <ConnectionSummary connection={settings} />
+            <div className="mt-5 border-t border-line pt-4">
+              <ConnectWhatsappButton
+                connection={settings}
+                variant="secondary"
+                label="Reconnect WhatsApp"
+                onConnected={(c) => syncLocal({ ...settings, ...c })}
+              />
+            </div>
+          </>
+        ) : (
+          <ConnectWhatsappButton connection={settings} onConnected={(c) => syncLocal({ ...settings, ...c })} />
+        )}
 
         <dl className="mt-6 border-t border-line pt-2">
           <KeyValue label="Business number">
@@ -639,15 +629,81 @@ function WhatsappSection({ settings, onSaved }: { settings: Settings; onSaved: (
                 <>
                   {result.detail ?? "Connection test failed."}
                   {result.token_expired && (
-                    <span className="mt-1 block text-xs">
-                      Token expired — generate a fresh access token in your Meta app, paste it into the access-token field above and save.
-                    </span>
+                    <span className="mt-1 block text-xs">Reconnect above, or paste a fresh token under Advanced.</span>
                   )}
                 </>
               )}
             </div>
           )}
         </div>
+      </Card>
+
+      {/* Manual credentials. Still the ONLY path that works before Meta grants
+          Advanced Access (docs/TECH_PROVIDER.md), and the one docs/GO_LIVE.md
+          documents for connecting your own number — demoted, never removed. */}
+      <Card>
+        <details open={settings.connection_source === "workspace" || settings.connection_source === "environment"}>
+          <summary className="cursor-pointer list-none text-sm font-semibold text-ink marker:content-none">
+            Advanced — paste credentials by hand
+            <span className="mt-1 block text-xs font-normal leading-relaxed text-ink-secondary">
+              For connecting your own Meta app or test number. The access token is write-only and never shown again.
+            </span>
+          </summary>
+
+          <div className="mt-5 grid gap-4 sm:grid-cols-2">
+            <Field label="Phone number ID" hint={fromEnv ? "Currently resolved from the server environment — saving a value here overrides it for this workspace." : undefined}>
+              <TextInput
+                value={phoneNumberId}
+                onChange={(e) => setPhoneNumberId(e.target.value)}
+                className="font-mono"
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </Field>
+            <Field label="WABA ID" hint={fromEnv ? "Currently resolved from the server environment — saving a value here overrides it for this workspace." : undefined}>
+              <TextInput value={wabaId} onChange={(e) => setWabaId(e.target.value)} className="font-mono" autoComplete="off" spellCheck={false} />
+            </Field>
+          </div>
+
+          <div className="mt-4">
+            <Field label="Access token" hint="Never displayed once saved. Paste a new one to replace it.">
+              <TextInput
+                type="password"
+                value={token}
+                onChange={(e) => setToken(e.target.value)}
+                placeholder="Paste a new access token"
+                autoComplete="new-password"
+                spellCheck={false}
+              />
+            </Field>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              {settings.has_token ? <Badge variant="success">Token stored</Badge> : <Badge variant="default">No token set</Badge>}
+              {fromEnv && <span className="text-xs text-ink-muted">Configured from server environment.</span>}
+              {settings.has_token && settings.connection_source === "workspace" && (
+                <button
+                  onClick={removeToken}
+                  disabled={saving}
+                  className="readout min-h-[36px] rounded-full px-3 text-ink-muted transition-colors duration-150 hover:bg-hovered hover:text-danger disabled:opacity-50"
+                >
+                  Remove token
+                </button>
+              )}
+            </div>
+          </div>
+
+          {saveError && (
+            <p role="alert" className="mt-4 rounded-2xl bg-danger-soft px-3 py-2 text-sm font-medium text-danger">
+              {saveError}
+            </p>
+          )}
+
+          <div className="mt-4 flex items-center gap-3">
+            <Button variant="primary" onClick={saveConnection} loading={saving} disabled={!dirty}>
+              Save connection
+            </Button>
+            {!dirty && <span className="text-xs text-ink-muted">No changes to save.</span>}
+          </div>
+        </details>
       </Card>
 
       <Card>
@@ -658,10 +714,19 @@ function WhatsappSection({ settings, onSaved }: { settings: Settings; onSaved: (
               description="Simulates every send, delivery receipt and reply locally through the same code paths as live sending — nothing reaches real phones. Switch it off once your real credentials are in place."
             />
           </div>
-          <Switch checked={settings.force_mock} onChange={toggleDemo} label="Demo mode" />
+          <Switch checked={settings.force_mock} onChange={toggleDemo} label="Demo mode" disabled={settings.simulated} />
         </div>
-        {settings.force_mock && settings.connection_source !== "none" && (
-          <p className="-mt-2 text-xs text-ink-muted">Credentials detected — turning demo mode off will send through the WhatsApp Business Platform.</p>
+        {settings.simulated ? (
+          // The stored token is fabricated: leaving demo mode would point every
+          // send at the real Graph API with credentials Meta has never seen.
+          <p className="-mt-2 text-xs text-ink-muted">
+            This is a demo connection, so demo mode is locked on. Connect a real WhatsApp Business Account above to go live.
+          </p>
+        ) : (
+          settings.force_mock &&
+          settings.connection_source !== "none" && (
+            <p className="-mt-2 text-xs text-ink-muted">Credentials detected — turning demo mode off will send through the WhatsApp Business Platform.</p>
+          )
         )}
       </Card>
 
@@ -692,16 +757,16 @@ function WhatsappSection({ settings, onSaved }: { settings: Settings; onSaved: (
 
 const GO_LIVE_STEPS: React.ReactNode[] = [
   <>
-    Create a Meta app at <span className="font-medium text-ink">developers.facebook.com</span> and add WhatsApp Business Platform access — you
-    get a <span className="font-medium text-ink">free test number</span> that can message 5 verified numbers immediately.
+    Connect from the <span className="font-medium text-ink">Connection</span> panel above and complete Meta&apos;s sign-up: pick your
+    Business Portfolio, pick or create a WhatsApp Business Account, and add the number you&apos;ll message from.
   </>,
   <>
-    Paste your <span className="font-medium text-ink">Phone number ID</span>, <span className="font-medium text-ink">WABA ID</span> and{" "}
-    <span className="font-medium text-ink">access token</span> above (or configure them via server environment variables) and save.
+    Grant every permission Meta asks for. Sandesh needs all of them to send, receive and manage your templates — skipping one
+    fails the connection.
   </>,
   <>
-    Hit <span className="font-medium text-ink">Test connection</span> — a successful check verifies the token and records your business
-    number.
+    Add a payment method in <span className="font-medium text-ink">WhatsApp Manager</span>. Meta bills you directly for
+    conversations; Sandesh never sits in the middle of that.
   </>,
   <>Sync your approved templates from Meta on the Templates page, or submit new ones for review.</>,
   <>Send a small test campaign to opted-in contacts and watch the delivery receipts flow in.</>,
@@ -1649,15 +1714,26 @@ function Avatar({ name }: { name: string }) {
   );
 }
 
-function Switch({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label: string }) {
+function Switch({
+  checked,
+  onChange,
+  label,
+  disabled = false,
+}: {
+  checked: boolean;
+  onChange: (v: boolean) => void;
+  label: string;
+  disabled?: boolean;
+}) {
   return (
     <button
       type="button"
       role="switch"
       aria-checked={checked}
       aria-label={label}
+      disabled={disabled}
       onClick={() => onChange(!checked)}
-      className={`springy relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border-2 ${
+      className={`springy relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border-2 disabled:cursor-not-allowed disabled:opacity-50 ${
         checked ? "border-accent bg-accent" : "border-line-strong bg-subtle"
       }`}
     >

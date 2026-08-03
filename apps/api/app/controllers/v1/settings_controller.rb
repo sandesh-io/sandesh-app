@@ -25,10 +25,34 @@ module V1
       # WhatsApp connection. The token is write-only: accepted here, never serialized back.
       ws.phone_number_id = params[:phone_number_id].presence if params.key?(:phone_number_id)
       ws.waba_id = params[:waba_id].presence if params.key?(:waba_id)
-      ws.force_mock = ActiveModel::Type::Boolean.new.cast(params[:force_mock]) if params.key?(:force_mock)
+      if params.key?(:force_mock)
+        force_mock = ActiveModel::Type::Boolean.new.cast(params[:force_mock])
+        # A simulated connection's token is fabricated. Leaving demo mode would
+        # make the workspace live? and point every send at the real Graph API
+        # with credentials Meta has never seen — every campaign would fail.
+        if !force_mock && ws.simulated_connection?
+          return render json: {
+            error: "This is a demo connection — connect a real WhatsApp Business Account before leaving demo mode."
+          }, status: :unprocessable_entity
+        end
+
+        ws.force_mock = force_mock
+      end
       if params.key?(:access_token)
         ws.access_token = params[:access_token].presence
         ws.token_verified_at = nil # a new (or cleared) token is unverified until proven
+        # Pasting a token by hand is the manual path even on a workspace that
+        # was connected through Embedded Signup — and clearing it disconnects,
+        # so the lifecycle can't be left reading "connected" with no credential.
+        ws.token_source = "manual"
+        if ws.access_token.present?
+          ws.connection_status = "connected"
+          ws.connected_at ||= Time.current
+          ws.connection_error = nil
+        else
+          ws.connection_status = "not_connected"
+          ws.connected_at = nil
+        end
       end
 
       ws.save!
@@ -47,22 +71,16 @@ module V1
 
     def serialize(ws)
       creds = ws.credentials
-      {
-        mode: ws.live? ? "live" : "mock",
-        force_mock: ws.force_mock,
+      # The connection half comes from the shared serializer so Settings, the
+      # dashboard card and the onboarding gate can never disagree.
+      Connections::Serializer.call(ws).merge(
         phone_number_id: creds.phone_number_id.to_s,
-        waba_id: creds.waba_id.to_s,
-        business_phone_number: ws.business_phone_number.to_s,
-        has_token: creds.access_token.present?, # token itself never leaves the server
-        connection_source: Whatsapp::Credentials.source_for(ws),
-        token_verified_at: ws.token_verified_at,
-        quality_rating: ws.quality_rating,
         messaging_tier: ws.live? ? "1K customers/24h (Tier 1)" : "250 customers/24h (unverified)",
         auto_reply_enabled: ws.auto_reply_enabled,
         business_profile: ws.business_profile.to_s,
         auto_reply_rules: ws.auto_reply_rules,
         ai_configured: ENV["ANTHROPIC_API_KEY"].present? || ENV["ANTHROPIC_AUTH_TOKEN"].present?
-      }
+      )
     end
   end
 end
