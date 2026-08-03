@@ -20,13 +20,21 @@ class Workspace < ApplicationRecord
   MODES = %w[mock live].freeze
   QUALITY_RATINGS = %w[GREEN YELLOW RED].freeze
   INBOX_VISIBILITIES = %w[shared private].freeze
+  # The onboarding lifecycle of the WhatsApp connection (docs/TECH_PROVIDER.md).
+  # Distinct from `mode`: this is how far the customer got, not which transport
+  # a send takes. Nothing in the send path branches on it.
+  CONNECTION_STATUSES = %w[not_connected connecting connected connection_lost disconnected].freeze
+  TOKEN_SOURCES = %w[manual embedded_signup].freeze
 
   encrypts :access_token
+  encrypts :two_step_pin
 
   validates :name, presence: true
   validates :mode, inclusion: { in: MODES }
   validates :quality_rating, inclusion: { in: QUALITY_RATINGS }
   validates :inbox_visibility, inclusion: { in: INBOX_VISIBILITIES }
+  validates :connection_status, inclusion: { in: CONNECTION_STATUSES }
+  validates :token_source, inclusion: { in: TOKEN_SOURCES }
 
   before_save :sync_mode_column
   # The legacy phone_number_id/business_phone_number columns stay the credential
@@ -49,6 +57,51 @@ class Workspace < ApplicationRecord
   def live? = !force_mock? && credentials.configured?
 
   def credentials = Whatsapp::Credentials.for(self)
+
+  # How far this workspace got through connecting — the onboarding lifecycle,
+  # NOT the transport. `live?` still decides mock vs real sending, and nothing
+  # in the send path reads this.
+  #
+  # Only the default (`not_connected`) is derived. Every other value was
+  # written by something that knows more than the columns do: Embedded Signup,
+  # a Meta webhook, a failed token. The derivation exists for the ENV-credential
+  # workspace of docs/GO_LIVE.md, which never runs any of that and would
+  # otherwise report "not connected" while happily sending.
+  def connection_state
+    return connection_status unless connection_status == "not_connected"
+
+    credentials.configured? ? "connected" : "not_connected"
+  end
+
+  def connected? = connection_state == "connected"
+
+  # Onboarding gate. `force_mock` doubles as "I chose to explore in demo mode" —
+  # a deliberate demo must not be re-prompted on every page load.
+  def needs_onboarding? = !force_mock? && connection_state == "not_connected"
+
+  def connected_via_embedded_signup? = token_source == "embedded_signup" && connected?
+
+  # Connected through Meta::MockEmbeddedSignup: the ids and token are fabricated
+  # and carry its "mock-" prefix, which no real Meta id ever does. Worth being
+  # able to name, because turning demo mode off here would make live? true and
+  # point every send at the real Graph API with a token that doesn't exist.
+  def simulated_connection? = token_source == "embedded_signup" && waba_id.to_s.start_with?("mock-")
+
+  # Meta stopped accepting our token (Cloud API error 190, a failed verify, or
+  # a WABA-level webhook). The credentials stay on the row: reconnecting must
+  # not cost the customer their contacts, threads or templates.
+  def connection_lost!(reason)
+    update!(connection_status: "connection_lost", connection_error: reason.to_s.presence, token_verified_at: nil)
+  end
+
+  # Six digits, generated once and kept: Meta asks for the same PIN again to
+  # re-register a number or migrate it between WABAs.
+  def two_step_pin!
+    return two_step_pin if two_step_pin.present?
+
+    update!(two_step_pin: format("%06d", SecureRandom.random_number(1_000_000)))
+    two_step_pin
+  end
 
   # The workspace's primary line (the one mirroring the legacy connection
   # columns). Self-healing: the row is created on save, but a callback-skipping

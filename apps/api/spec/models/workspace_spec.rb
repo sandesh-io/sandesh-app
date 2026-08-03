@@ -117,4 +117,47 @@ RSpec.describe Workspace do
     create(:workspace, phone_number_id: "PN1")
     expect { create(:workspace, phone_number_id: "PN1") }.to raise_error(ActiveRecord::RecordNotUnique)
   end
+
+  describe "#connection_state" do
+    it "is not_connected for a brand-new workspace" do
+      expect(create(:workspace).connection_state).to eq("not_connected")
+    end
+
+    # The ENV-credential workspace of docs/GO_LIVE.md never runs Embedded Signup,
+    # so its stored status stays at the default forever. Reading the column
+    # directly would tell a live, sending workspace it isn't connected.
+    it "derives connected from resolved credentials when nothing asserted otherwise" do
+      workspace = create(:workspace, :live)
+
+      expect(workspace.connection_status).to eq("not_connected")
+      expect(workspace.connection_state).to eq("connected")
+    end
+
+    it "trusts an asserted status over what the columns look like" do
+      workspace = create(:workspace, :live)
+      workspace.connection_lost!("Access token expired")
+
+      # The credentials are still on the row — reconnecting must not cost the
+      # customer their contacts, threads or templates.
+      expect(workspace.reload.access_token).to be_present
+      expect(workspace.connection_state).to eq("connection_lost")
+      expect(workspace.token_verified_at).to be_nil
+    end
+
+    it "treats an explicit demo choice as onboarded" do
+      workspace = create(:workspace, force_mock: true)
+
+      expect(workspace.connection_state).to eq("not_connected")
+      expect(workspace.needs_onboarding?).to be(false)
+    end
+  end
+
+  it "keeps one two-step PIN, because Meta asks for the same one again" do
+    workspace = create(:workspace)
+
+    pin = workspace.two_step_pin!
+
+    expect(pin).to match(/\A\d{6}\z/)
+    expect(workspace.two_step_pin!).to eq(pin)
+  end
 end

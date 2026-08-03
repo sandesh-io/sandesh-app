@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_07_31_120000) do
+ActiveRecord::Schema[8.1].define(version: 2026_08_03_120000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -386,12 +386,17 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_31_120000) do
 
   create_table "phone_numbers", force: :cascade do |t|
     t.bigint "assigned_user_id"
+    t.string "code_verification_status"
     t.datetime "created_at", null: false
     t.string "display_name"
     t.string "display_phone_number"
+    t.string "messaging_tier"
     t.string "meta_phone_number_id"
+    t.string "meta_status"
+    t.string "name_status"
     t.string "purpose", default: "shared", null: false
     t.string "quality_rating"
+    t.datetime "registered_at"
     t.datetime "updated_at", null: false
     t.bigint "workspace_id", null: false
     t.index ["assigned_user_id"], name: "index_phone_numbers_on_assigned_user_id"
@@ -442,25 +447,38 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_31_120000) do
 
   create_table "workspaces", force: :cascade do |t|
     t.text "access_token"
+    t.string "account_review_status"
     t.boolean "auto_reply_enabled", default: false, null: false
     t.jsonb "auto_reply_rules", default: [], null: false
     t.string "business_phone_number"
     t.text "business_profile"
+    t.datetime "connected_at"
+    t.text "connection_error"
+    t.string "connection_status", default: "not_connected", null: false
     t.datetime "created_at", null: false
     t.boolean "force_mock", default: false, null: false
     t.string "inbox_visibility", default: "shared", null: false
+    t.string "meta_business_id"
+    t.string "meta_business_name"
+    t.jsonb "meta_business_profile", default: {}, null: false
+    t.string "meta_system_user_id"
     t.string "mode", default: "mock", null: false
     t.string "name", null: false
     t.string "phone_number_id"
     t.string "quality_rating", default: "GREEN", null: false
     t.datetime "suspended_at"
+    t.string "token_source", default: "manual", null: false
     t.datetime "token_verified_at"
+    t.text "two_step_pin"
     t.datetime "updated_at", null: false
     t.string "waba_id"
+    t.index ["meta_system_user_id"], name: "index_workspaces_on_meta_system_user_id", where: "(meta_system_user_id IS NOT NULL)"
     t.index ["phone_number_id"], name: "index_workspaces_on_phone_number_id", unique: true, where: "(phone_number_id IS NOT NULL)"
+    t.check_constraint "connection_status::text = ANY (ARRAY['not_connected'::character varying, 'connecting'::character varying, 'connected'::character varying, 'connection_lost'::character varying, 'disconnected'::character varying]::text[])", name: "workspaces_connection_status_check"
     t.check_constraint "inbox_visibility::text = ANY (ARRAY['shared'::character varying, 'private'::character varying]::text[])", name: "workspaces_inbox_visibility_check"
     t.check_constraint "mode::text = ANY (ARRAY['mock'::character varying::text, 'live'::character varying::text])", name: "workspaces_mode_check"
     t.check_constraint "quality_rating::text = ANY (ARRAY['GREEN'::character varying::text, 'YELLOW'::character varying::text, 'RED'::character varying::text])", name: "workspaces_quality_check"
+    t.check_constraint "token_source::text = ANY (ARRAY['manual'::character varying, 'embedded_signup'::character varying]::text[])", name: "workspaces_token_source_check"
   end
 
   add_foreign_key "admin_audit_logs", "admin_users"
