@@ -19,6 +19,13 @@ proving ground before a real number is connected).
 > businesses'* accounts — Business Verification, App Review, Embedded Signup —
 > is [TECH_PROVIDER.md](TECH_PROVIDER.md).
 
+> **Since Embedded Signup shipped**, Settings → WhatsApp leads with **Connect
+> WhatsApp** and the credential fields below live under **Advanced — paste
+> credentials by hand**. Nothing in this runbook changed: hand-pasting is still
+> the path for your own app or test number, and the only one that works before
+> Meta grants Advanced Access. A fresh signup now lands on `/onboarding` first —
+> "Explore in demo mode" skips it and pins the workspace to mock.
+
 ## 1. Create the Meta app
 
 1. [developers.facebook.com](https://developers.facebook.com) → **Create App**
