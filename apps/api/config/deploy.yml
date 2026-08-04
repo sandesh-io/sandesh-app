@@ -9,9 +9,8 @@
 # Net::SSH (Kamal) and the docker CLI (remote builder) reach the box without a
 # public port 22. Kamal itself knows nothing about AWS. See docs/DEPLOY.md.
 #
-# THREE VALUES MUST BE REPLACED BEFORE THE FIRST DEPLOY (marked TODO(deploy)):
-# the public hostname (twice here, once in apps/web/config/deploy.yml) and the
-# registry username.
+# VALUES TO REPLACE BEFORE GOING LIVE (marked TODO(deploy)): the public
+# hostname (twice here) and the registry username.
 
 service: sandesh-api
 image: sandesh-io/sandesh-api
@@ -38,11 +37,13 @@ servers:
         # the capsule stalls waiting on the pool.
         RAILS_MAX_THREADS: 6
 
-# TLS terminates at the Cloudflare edge (tunnel ingress), so BOTH services run
-# ssl: false on the shared kamal-proxy — the web app owns `/`, the API mounts
-# under the same hostname at /api. `strip_path_prefix` defaults to true, so the
-# browser calls https://HOST/api/v1/... and Rails sees /v1/... — which is
-# exactly what NEXT_PUBLIC_API_URL=/api in the web Dockerfile assumes.
+# The API is the ONLY service on this box — the web app ships to an edge host
+# (Cloudflare or similar), not here. TLS terminates at the Cloudflare edge
+# (tunnel ingress), so ssl stays false. The /api prefix is kept deliberately:
+# if the edge routes HOST/api/* to the tunnel and serves the web app on the
+# same hostname, the browser stays same-origin (NEXT_PUBLIC_API_URL=/api, no
+# CORS) exactly as before. `strip_path_prefix` defaults to true, so the browser
+# calls https://HOST/api/v1/... and Rails sees /v1/....
 #
 # Consequence for Meta: the webhook callback URL is https://HOST/api/webhooks/whatsapp
 # and the Embedded Signup callbacks are https://HOST/api/meta/... (docs/GO_LIVE.md).
@@ -101,7 +102,7 @@ env:
     RAILS_LOG_LEVEL: info
     # Puma threads and the Active Record pool (config/database.yml reads the
     # same variable). Three is deliberate on a 2 GiB box shared with the
-    # worker, Postgres, Next.js and the proxy.
+    # worker, Postgres and the proxy.
     RAILS_MAX_THREADS: 3
     # Job execution threads. Sends are HTTP-bound, so a low count still keeps
     # the Graph API busy without growing the Ruby heap.

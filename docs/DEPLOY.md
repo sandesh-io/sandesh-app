@@ -18,33 +18,31 @@ separate checklist: [`GO_LIVE.md`](GO_LIVE.md).
 
 ## What runs on the box
 
-Five containers, one shared `kamal` docker network, one shared `kamal-proxy`:
+**API only.** The web app does not deploy here — it ships to an edge host
+(Cloudflare Pages or similar) separately; the tunnel exposes the backend alone.
+
+Four containers, one `kamal` docker network, one `kamal-proxy`:
 
 | Container | From | Notes |
 |---|---|---|
-| `kamal-proxy` | Kamal | Owns :80/:443, terminates TLS, routes by host + path |
-| `sandesh-web-web` | `apps/web` | Next.js standalone, serves `/` |
+| `kamal-proxy` | Kamal | Owns :80, routes `/api/*` to the API |
 | `sandesh-api-web` | `apps/api` | Thruster + Puma, serves `/api`, runs migrations on boot |
 | `sandesh-api-job` | `apps/api` | `good_job start` — campaign sends and cron |
 | `sandesh-api-db` | `postgres:16` | Data in a named volume, published to `127.0.0.1` only |
 
-Two Kamal projects, not one: Kamal builds a single image per project, and the
-API and web images are unrelated. They share the host and the proxy.
-
 ### Routing, and why it matters
 
-`kamal-proxy` sends `/api/*` to the API and everything else to the web app,
-stripping the prefix first. So the browser calls `https://HOST/api/v1/campaigns`
-and Rails sees `/v1/campaigns`. That is the whole reason
-`NEXT_PUBLIC_API_URL` defaults to the relative `/api` in `apps/web/Dockerfile`:
-same origin, no CORS, and the public hostname never gets baked into the client
-bundle, so changing the domain does not force an image rebuild.
+`kamal-proxy` serves only `/api/*`, stripping the prefix: the caller hits
+`https://HOST/api/v1/campaigns` and Rails sees `/v1/campaigns`. The prefix is
+kept deliberately even though the API is alone on the box — if the edge later
+serves the web app on the same hostname and routes `/api/*` to the tunnel, the
+browser stays same-origin (`NEXT_PUBLIC_API_URL=/api`, no CORS) with zero
+config change. Anything outside `/api/*` 404s at the proxy.
 
-**No TLS on the box.** Both services set `ssl: false`: the Cloudflare edge
-terminates HTTPS and the tunnel delivers plain HTTP to `kamal-proxy`'s port 80.
-(Let's Encrypt could never issue here anyway — zero inbound ports means the ACME
-challenge cannot reach the instance.) Deploy web first so the host route exists
-on the shared proxy before the API mounts under it.
+**No TLS on the box.** `ssl: false`: the Cloudflare edge terminates HTTPS and
+the tunnel delivers plain HTTP to `kamal-proxy`'s port 80. (Let's Encrypt could
+never issue here anyway — zero inbound ports means the ACME challenge cannot
+reach the instance.)
 
 **The Meta callback URLs therefore carry the `/api` prefix:**
 
@@ -78,7 +76,7 @@ aws ec2 run-instances \
 Provisioning (Docker + buildx, 2 GiB swap, loopback SSH for Kamal, `kamal` gem,
 GitHub Actions runner) runs as one idempotent root script over SSM RunCommand —
 no User Data, so it can be re-run on a live box. The swap is not optional:
-`next build` and native gem compilation both peak above what 2 GiB of RAM alone
+native gem compilation during image builds peaks above what 2 GiB of RAM alone
 survives. The AL2023 `docker` package ships **without** buildx; the script
 installs the plugin binary into `/usr/libexec/docker/cli-plugins/`.
 
@@ -135,20 +133,20 @@ Run it as a service (`cloudflared service install`). The tunnel is outbound-only
 
 ### 4. Fill in the placeholders
 
-Three `TODO(deploy)` markers, all trivially greppable:
+The `TODO(deploy)` markers, all trivially greppable:
 
 ```bash
-grep -rn "TODO(deploy)" apps/api/config/deploy.yml apps/web/config/deploy.yml
+grep -rn "TODO(deploy)" apps/api/config/deploy.yml
 ```
 
-- public hostname — twice in `apps/api/config/deploy.yml`, once in `apps/web/config/deploy.yml`
+- public hostname — twice in `apps/api/config/deploy.yml`
 - registry username — for manual deploys, the GitHub user owning the GHCR PAT
   (scope: `write:packages`); the CI deploy authenticates with the workflow's
   own `GITHUB_TOKEN` instead, so no PAT lives in GitHub secrets
 
 ### 5. Secrets
 
-`.kamal/secrets` in both apps is committed and contains **only** `$VAR`
+`apps/api/.kamal/secrets` is committed and contains **only** `$VAR`
 indirections. The real values live in `apps/api/.env.production`, which
 `.gitignore` already excludes.
 
@@ -184,12 +182,12 @@ one workspace, so a `.env` token can never bleed across tenants.
 Code reaches the box through pull requests only:
 
 1. PR into `develop` — `.github/workflows/ci.yml` must pass (lint, security
-   scan, specs, migration replay, web build, both Docker images).
+   scan, specs, migration replay, web build, both Docker images — the web is
+   still built and typechecked in CI even though it does not deploy here).
 2. Merge — `.github/workflows/deploy.yml` runs on the **self-hosted runner on
-   the box itself** (label `sandesh-dev`) and executes `kamal deploy` for web,
-   then api. The runner holds an outbound-only connection to GitHub, which is
-   how a zero-ingress instance receives deploys; no AWS credentials exist in
-   GitHub.
+   the box itself** (label `sandesh-dev`) and executes `kamal deploy` for the
+   API. The runner holds an outbound-only connection to GitHub, which is how a
+   zero-ingress instance receives deploys; no AWS credentials exist in GitHub.
 
 The deploy secrets (`SECRET_KEY_BASE`, `AR_ENCRYPTION_*`, `POSTGRES_PASSWORD`,
 `WHATSAPP_*`, `META_APP_SECRET`, `ANTHROPIC_API_KEY`) live in the repo's GitHub
@@ -197,48 +195,27 @@ Actions secrets and flow into `.kamal/secrets` via the workflow's `env:` block.
 They must match `.env.production` (the manual-deploy source of truth) — same
 values, two homes.
 
-First-ever bootstrap (`kamal setup` boots `kamal-proxy` and the Postgres
-accessory) is manual, from a laptop or the box; the workflow only ever runs
-`kamal deploy`.
+First-ever bootstrap of the Postgres accessory is a manual dispatch of the
+deploy workflow with the **bootstrap** input ticked (it runs
+`kamal accessory boot db`; `kamal deploy` never touches accessories). The
+push-triggered runs only ever `kamal deploy`.
 
-### Manual (bootstrap and fallback)
+### Manual (fallback)
 
 ```bash
 set -a; source apps/api/.env.production; set +a
-```
-
-First time — web first, because it owns the root route on the shared proxy:
-
-Kamal is bundled with the API (`apps/api/Gemfile`), so the web app borrows that
-bundle rather than carrying a Gemfile of its own:
-
-```bash
-cd apps/web && BUNDLE_GEMFILE=../api/Gemfile bundle exec kamal setup
-```
-
-```bash
-cd apps/api && bundle exec kamal setup
-```
-
-After that, either app, in any order:
-
-```bash
 cd apps/api && bundle exec kamal deploy
-```
-
-```bash
-cd apps/web && BUNDLE_GEMFILE=../api/Gemfile bundle exec kamal deploy
 ```
 
 Images build **natively on the target** (`builder.remote: ssh://ec2-user@sandesh`).
 Emulating arm64 under QEMU on an x86 laptop works but takes an order of
-magnitude longer, almost all of it native gem compilation and `next build`.
+magnitude longer, almost all of it native gem compilation.
 The cost is that a deploy competes for RAM with the running app — the swap
 absorbs it, but expect the box to be slow for the duration.
 
-`builder.context: .` is set on both. Kamal's default context is a fresh git
-clone of the repository root, which is wrong for a monorepo whose Dockerfiles
-expect `apps/api` and `apps/web` as their contexts. The tradeoff is that the
+`builder.context: .` is set. Kamal's default context is a fresh git
+clone of the repository root, which is wrong for a monorepo whose Dockerfile
+expects `apps/api` as its context. The tradeoff is that the
 working tree is what gets built, so **deploy from a clean tree** — Kamal tags
 such images `..._uncommitted_<hash>`, which is the tell.
 
