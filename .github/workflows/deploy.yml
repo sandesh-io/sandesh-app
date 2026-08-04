@@ -43,6 +43,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # Kamal 2 does not log into the registry itself before `buildx build
+      # --output=type=registry` pushes — the first deploy failed with `denied`
+      # for exactly this reason. One login here covers everything: the runner
+      # user and the remote-builder SSH user are both ec2-user on this box, so
+      # the buildx client reads the same ~/.docker/config.json.
+      - name: Log in to GHCR
+        run: echo "$KAMAL_REGISTRY_PASSWORD" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+
       # Web first: it owns the root route on the shared kamal-proxy; the API
       # mounts under /api of the same host (config/deploy.yml in each app).
       - name: Deploy web
