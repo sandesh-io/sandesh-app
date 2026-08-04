@@ -35,6 +35,7 @@ cd apps/api && bundle exec rspec
 - **Pending migrations 500 EVERY request** (incl. anything the web app calls). First move on any mysterious API 500: `bin/rails db:migrate`. `bin/dev` runs `db:prepare` on boot for this reason.
 - Only ONE `next dev` per app ever — two corrupt the Turbopack cache (`rm -rf apps/web/.next` to recover).
 - Background jobs: GoodJob (Postgres-backed). Dev = `:async` inside puma, no separate worker. Prod = `good_job start` (see `Procfile`). If campaigns stick in `sending`, check job execution first.
+- Deploy: Kamal 2 to one arm64 EC2 box, two projects (`apps/api/config/deploy.yml`, `apps/web/config/deploy.yml`) sharing one `kamal-proxy` — web owns `/` and the TLS cert, API mounts at `/api`. Runbook: `docs/DEPLOY.md`.
 
 ## Domain rules (never violate)
 

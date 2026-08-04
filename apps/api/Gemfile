@@ -38,6 +38,10 @@ group :development, :test do
 
   # Omakase Ruby styling [https://github.com/rails/rubocop-rails-omakase/]
   gem "rubocop-rails-omakase", require: false
+
+  # Deploys both apps to the EC2 host over the SSM-wrapped ssh alias.
+  # path_prefix routing (config/deploy.yml) needs 2.3+.
+  gem "kamal", "~> 2.9", require: false
 end
 
 # --- Sandesh additions ---

@@ -1,0 +1,182 @@
+# Kamal 2 deployment for the Sandesh API. Run from apps/api.
+#
+#   kamal setup     # first time: boots kamal-proxy + the Postgres accessory
+#   kamal deploy    # every time after
+#
+# Target is a single t4g.small (arm64 Graviton, 2 vCPU, 2 GiB + 2 GiB swap) in
+# ap-south-1 with ZERO inbound security-group rules. `sandesh` below is an
+# ~/.ssh/config alias whose ProxyCommand wraps `aws ssm start-session`, so both
+# Net::SSH (Kamal) and the docker CLI (remote builder) reach the box without a
+# public port 22. Kamal itself knows nothing about AWS. See docs/DEPLOY.md.
+#
+# THREE VALUES MUST BE REPLACED BEFORE THE FIRST DEPLOY (marked TODO(deploy)):
+# the public hostname (twice here, once in apps/web/config/deploy.yml) and the
+# registry username.
+
+service: sandesh-api
+image: sandesh-io/sandesh-api
+
+servers:
+  # Puma behind Thruster. Migrations run here on boot (bin/docker-entrypoint) —
+  # a pending migration 500s every request in this app, so it must not be a
+  # manual step.
+  web:
+    hosts:
+      - sandesh
+  # GoodJob in :external mode (config/initializers/good_job.rb). Separate
+  # container so a long campaign send never occupies a Puma thread, and so a
+  # worker crash-loop cannot take the API down with it.
+  job:
+    hosts:
+      - sandesh
+    cmd: bundle exec good_job start
+    proxy: false
+    env:
+      clear:
+        # Worker connections: GOOD_JOB_MAX_THREADS execution threads plus the
+        # notifier, poller and cron listener. Must exceed the thread count or
+        # the capsule stalls waiting on the pool.
+        RAILS_MAX_THREADS: 6
+
+# TLS terminates at the Cloudflare edge (tunnel ingress), so BOTH services run
+# ssl: false on the shared kamal-proxy — the web app owns `/`, the API mounts
+# under the same hostname at /api. `strip_path_prefix` defaults to true, so the
+# browser calls https://HOST/api/v1/... and Rails sees /v1/... — which is
+# exactly what NEXT_PUBLIC_API_URL=/api in the web Dockerfile assumes.
+#
+# Consequence for Meta: the webhook callback URL is https://HOST/api/webhooks/whatsapp
+# and the Embedded Signup callbacks are https://HOST/api/meta/... (docs/GO_LIVE.md).
+proxy:
+  ssl: false
+  host: sandesh.example.com # TODO(deploy): public hostname
+  path_prefix: /api
+  # kamal-proxy strips the prefix before forwarding (its default; stated here
+  # because the whole /api ↔ Rails-routes mapping hangs off it).
+  strip_path_prefix: true
+  # Without an explicit false, kamal-proxy trusts client-sent X-Forwarded-*
+  # headers on any service that has TLS off — and TLS here is off only because
+  # the certificate is owned by the root service. The proxy terminates the real
+  # connection, so it must generate those headers, not relay the client's.
+  forward_headers: false
+  # Thruster's port from the Dockerfile; it starts Puma on 3000 behind itself.
+  app_port: 3451
+  healthcheck:
+    # Hit directly on the container, so no /api prefix here. production.rb sets
+    # assume_ssl, so force_ssl does not 301 this plain-HTTP probe.
+    path: /up
+    interval: 3
+    timeout: 10
+# 2 vCPU arm64 booting Rails and running db:prepare needs more than the 30s default.
+deploy_timeout: 60
+drain_timeout: 30
+# 30 GiB disk shared with images and the Postgres volume — don't hoard old containers.
+retain_containers: 2
+
+registry:
+  server: ghcr.io
+  username: sandesh-io # TODO(deploy): GitHub user owning the PAT
+  password:
+    - KAMAL_REGISTRY_PASSWORD
+
+builder:
+  arch: arm64
+  # Kamal's default context is a fresh git clone of the repo, whose root is the
+  # monorepo — but this Dockerfile expects apps/api as its context (same as CI:
+  # `docker build apps/api`). Pinning the context to the working directory is
+  # what makes the monorepo layout work; the tradeoff is that uncommitted
+  # changes are built, so deploy from a clean tree.
+  context: .
+  # Build natively ON the Graviton target rather than emulating arm64 under
+  # QEMU on an x86 laptop — the native build is minutes, the emulated one is
+  # tens of minutes (native gem compilation is the bulk of it). Same SSM-wrapped
+  # ssh alias as `servers`, so no extra access is needed.
+  remote: ssh://ec2-user@sandesh
+  local: false
+
+ssh:
+  user: ec2-user
+
+env:
+  clear:
+    RAILS_LOG_LEVEL: info
+    # Puma threads and the Active Record pool (config/database.yml reads the
+    # same variable). Three is deliberate on a 2 GiB box shared with the
+    # worker, Postgres, Next.js and the proxy.
+    RAILS_MAX_THREADS: 3
+    # Job execution threads. Sends are HTTP-bound, so a low count still keeps
+    # the Graph API busy without growing the Ruby heap.
+    GOOD_JOB_MAX_THREADS: 2
+
+    # Public origin. Invite links and mailer URLs point here; CORS allows it
+    # (harmless — same-origin path routing means the browser never sends a
+    # cross-origin request in this topology).
+    WEB_ORIGIN: https://sandesh.example.com # TODO(deploy): public hostname
+    MAILER_HOST: sandesh.example.com # TODO(deploy): public hostname
+
+    WHATSAPP_GRAPH_VERSION: v25.0
+    # META_APP_ID: ""          # Embedded Signup; the secret is below
+    # SMTP_ADDRESS: ""
+    # SMTP_PORT: "587"
+    # SMTP_DOMAIN: ""
+    # SMTP_USERNAME: ""
+    # MAIL_FROM: "Sandesh <no-reply@example.com>"
+
+  # Read from .kamal/secrets, which reads them from the deploying shell.
+  secret:
+    # MUST be stable forever. Auth tokens are Rails signed_ids: rotate this and
+    # every logged-in session dies on the next request.
+    - SECRET_KEY_BASE
+    # MUST be stable forever. Rotating these makes every stored per-workspace
+    # WhatsApp access token permanently undecryptable (Workspace#access_token).
+    - AR_ENCRYPTION_PRIMARY_KEY
+    - AR_ENCRYPTION_DETERMINISTIC_KEY
+    - AR_ENCRYPTION_KEY_DERIVATION_SALT
+    # Points at the accessory below over the private `kamal` docker network.
+    - DATABASE_URL
+    # App-level Meta credentials (NOT per-tenant): webhook signature
+    # verification and the Embedded Signup token exchange. Tenant access tokens
+    # live in workspace columns — Whatsapp::Credentials refuses the ENV fallback
+    # in production unless WHATSAPP_ENV_WORKSPACE_ID names one workspace.
+    - WHATSAPP_APP_SECRET
+    - WHATSAPP_VERIFY_TOKEN
+    - META_APP_SECRET
+    - ANTHROPIC_API_KEY
+    # - SMTP_PASSWORD
+
+accessories:
+  db:
+    image: postgres:16
+    host: sandesh
+    # Bound to loopback, never the public interface. App containers reach it by
+    # container name (sandesh-api-db) on the kamal network; this publish exists
+    # only so an SSM port-forward can attach psql from a laptop.
+    port: "127.0.0.1:5432:5432"
+    env:
+      clear:
+        POSTGRES_USER: sandesh
+        POSTGRES_DB: sandesh_production
+      secret:
+        - POSTGRES_PASSWORD
+    directories:
+      - data:/var/lib/postgresql/data
+    # Tuned by flag rather than a mounted postgresql.conf: pointing config_file
+    # outside PGDATA also relocates hba_file/ident_file, and the image never
+    # writes those there. Sized for ~1.5 GiB of usable RAM after the app
+    # containers take their share.
+    cmd: >-
+      postgres
+      -c shared_buffers=128MB
+      -c effective_cache_size=512MB
+      -c work_mem=4MB
+      -c maintenance_work_mem=64MB
+      -c max_connections=40
+      -c wal_compression=on
+
+aliases:
+  console: app exec --interactive --reuse "bin/rails console"
+  shell: app exec --interactive --reuse "bash"
+  logs: app logs -f
+  migrate: app exec --reuse "bin/rails db:migrate"
+  # Jobs live in Postgres, so worker health is a SQL question, not a log question.
+  jobs: app exec --reuse "bin/rails runner 'puts GoodJob::Job.group(:job_class).count'"
+  dbc: accessory exec db --interactive --reuse "psql -U sandesh sandesh_production"

@@ -29,6 +29,10 @@
 /.github/
 /coverage/
 
+# Deploy tooling: describes how the image is shipped, never runs inside it
+/.kamal/
+/config/deploy.yml
+
 # Editor / OS noise
 .DS_Store
 *.swp
