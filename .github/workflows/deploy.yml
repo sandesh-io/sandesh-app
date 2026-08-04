@@ -11,6 +11,11 @@ on:
   push:
     branches: [develop]
   workflow_dispatch:
+    inputs:
+      bootstrap:
+        description: "Also boot the Postgres accessory (first-time setup)"
+        type: boolean
+        default: false
 
 # One deploy at a time, in order. Never cancel a half-finished deploy — a
 # cancelled kamal run can leave the proxy pointing at a stopped container.
@@ -56,6 +61,15 @@ jobs:
       - name: Deploy web
         working-directory: apps/web
         run: kamal deploy
+
+      # `kamal deploy` never touches accessories, so the Postgres container has
+      # to be booted once by hand — this replaces the `kamal setup` half of the
+      # runbook. Run the workflow manually with bootstrap ticked exactly once
+      # (or again after the accessory is deliberately removed).
+      - name: Boot Postgres accessory (bootstrap only)
+        if: inputs.bootstrap
+        working-directory: apps/api
+        run: kamal accessory boot db
 
       - name: Deploy api
         working-directory: apps/api
