@@ -56,12 +56,6 @@ jobs:
       - name: Log in to GHCR
         run: echo "$KAMAL_REGISTRY_PASSWORD" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
 
-      # Web first: it owns the root route on the shared kamal-proxy; the API
-      # mounts under /api of the same host (config/deploy.yml in each app).
-      - name: Deploy web
-        working-directory: apps/web
-        run: kamal deploy
-
       # `kamal deploy` never touches accessories, so the Postgres container has
       # to be booted once by hand — this replaces the `kamal setup` half of the
       # runbook. Run the workflow manually with bootstrap ticked exactly once
@@ -71,6 +65,9 @@ jobs:
         working-directory: apps/api
         run: kamal accessory boot db
 
+      # API only. The web app does not deploy to this box — it will ship to an
+      # edge host (Cloudflare or similar) later; the tunnel exposes the backend
+      # alone. See docs/DEPLOY.md.
       - name: Deploy api
         working-directory: apps/api
         run: kamal deploy
