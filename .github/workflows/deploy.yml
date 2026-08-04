@@ -1,0 +1,76 @@
+name: Deploy
+
+# Every merge to develop deploys to the dev EC2 box. The runner is self-hosted
+# ON that box (outbound-only connection to GitHub — the instance has zero
+# inbound security-group rules, so a hosted runner could never SSH in).
+#
+# First-time bootstrap (`kamal setup` for both apps — boots kamal-proxy and the
+# Postgres accessory) is a manual step on the box; this workflow only handles
+# the steady-state `kamal deploy`. See docs/DEPLOY.md.
+on:
+  push:
+    branches: [develop]
+  workflow_dispatch:
+    inputs:
+      bootstrap:
+        description: "Also boot the Postgres accessory (first-time setup)"
+        type: boolean
+        default: false
+
+# One deploy at a time, in order. Never cancel a half-finished deploy — a
+# cancelled kamal run can leave the proxy pointing at a stopped container.
+concurrency:
+  group: deploy-develop
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  # GITHUB_TOKEN doubles as the GHCR credential (KAMAL_REGISTRY_PASSWORD below),
+  # so no PAT to rotate.
+  packages: write
+
+jobs:
+  deploy:
+    name: Kamal deploy (dev box)
+    runs-on: [self-hosted, sandesh-dev]
+    timeout-minutes: 30
+    env:
+      KAMAL_REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+      SECRET_KEY_BASE: ${{ secrets.SECRET_KEY_BASE }}
+      AR_ENCRYPTION_PRIMARY_KEY: ${{ secrets.AR_ENCRYPTION_PRIMARY_KEY }}
+      AR_ENCRYPTION_DETERMINISTIC_KEY: ${{ secrets.AR_ENCRYPTION_DETERMINISTIC_KEY }}
+      AR_ENCRYPTION_KEY_DERIVATION_SALT: ${{ secrets.AR_ENCRYPTION_KEY_DERIVATION_SALT }}
+      POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+      WHATSAPP_APP_SECRET: ${{ secrets.WHATSAPP_APP_SECRET }}
+      WHATSAPP_VERIFY_TOKEN: ${{ secrets.WHATSAPP_VERIFY_TOKEN }}
+      META_APP_SECRET: ${{ secrets.META_APP_SECRET }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+    steps:
+      - uses: actions/checkout@v7
+
+      # Kamal 2 does not log into the registry itself before `buildx build
+      # --output=type=registry` pushes — the first deploy failed with `denied`
+      # for exactly this reason. One login here covers everything: the runner
+      # user and the remote-builder SSH user are both ec2-user on this box, so
+      # the buildx client reads the same ~/.docker/config.json.
+      - name: Log in to GHCR
+        run: echo "$KAMAL_REGISTRY_PASSWORD" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+
+      # Web first: it owns the root route on the shared kamal-proxy; the API
+      # mounts under /api of the same host (config/deploy.yml in each app).
+      - name: Deploy web
+        working-directory: apps/web
+        run: kamal deploy
+
+      # `kamal deploy` never touches accessories, so the Postgres container has
+      # to be booted once by hand — this replaces the `kamal setup` half of the
+      # runbook. Run the workflow manually with bootstrap ticked exactly once
+      # (or again after the accessory is deliberately removed).
+      - name: Boot Postgres accessory (bootstrap only)
+        if: inputs.bootstrap
+        working-directory: apps/api
+        run: kamal accessory boot db
+
+      - name: Deploy api
+        working-directory: apps/api
+        run: kamal deploy

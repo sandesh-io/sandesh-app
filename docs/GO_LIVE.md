@@ -50,6 +50,11 @@ host, and both must be live before App Review will pass:
 - **Deauthorize Callback URL:** `https://<public-host>/meta/deauthorize`
 - **Data Deletion Request URL:** `https://<public-host>/meta/data-deletion`
 
+On the deployed stack the API is mounted at `/api` behind a shared proxy, so
+`<public-host>` there is `<domain>/api` — e.g. `https://<domain>/api/meta/deauthorize`.
+See [`DEPLOY.md`](DEPLOY.md). A local tunnel points straight at `:3451` and
+takes no prefix.
+
 Meta calls these with a `signed_request` HMAC'd by `WHATSAPP_APP_SECRET`, so
 the secret must be set or every callback is refused (they fail closed in all
 environments — only Meta ever calls them). A deletion request is recorded and
@@ -119,7 +124,8 @@ webhook. The endpoint is `POST /webhooks/whatsapp` on the API (`:3451`).
 1. Expose it publicly. For local dev use a tunnel, e.g.
    `cloudflared tunnel --url http://localhost:3451` or `ngrok http 3451`.
 2. Meta app → **WhatsApp → Configuration → Webhook**:
-   - Callback URL: `https://<public-host>/webhooks/whatsapp`
+   - Callback URL: `https://<public-host>/webhooks/whatsapp` — on the deployed
+     stack that is `https://<domain>/api/webhooks/whatsapp` (see `DEPLOY.md`)
    - Verify token: exactly your `WHATSAPP_VERIFY_TOKEN`
 3. Click **Verify and save** — Meta performs the handshake against the API.
 4. Under **Webhook fields**, subscribe to **messages** and

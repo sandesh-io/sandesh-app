@@ -6,10 +6,17 @@ Rails.application.configure do
     # Dev: run jobs inside the web process — one `bin/dev`, no separate worker.
     # Prod: dedicated worker via `bundle exec good_job start` (see Procfile).
     execution_mode: Rails.env.production? ? :external : :async,
-    max_threads: 5,
+    # Tunable per role: the deployed worker runs lean on a 2 GiB box
+    # (apps/api/config/deploy.yml), dev keeps the roomier default.
+    max_threads: ENV.fetch("GOOD_JOB_MAX_THREADS", 5).to_i,
     preserve_job_records: true,     # keep history for campaign send auditing
     retry_on_unhandled_error: false,
     on_thread_error: ->(exception) { Rails.error.report(exception) },
+    # GoodJob ignores the `cron` block entirely unless this is on (it defaults
+    # to false), so without it no scheduled campaign ever leaves `scheduled`.
+    # Safe on both roles: in production the web process runs :external and
+    # starts no GoodJob threads, so only the worker container schedules.
+    enable_cron: true,
     cron: {
       # Launch due scheduled campaigns every minute (minute-level granularity).
       scheduled_campaigns: {

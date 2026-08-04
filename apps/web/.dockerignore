@@ -16,6 +16,10 @@ build/
 .git/
 .gitignore
 coverage/
+
+# Deploy tooling: describes how the image is shipped, never runs inside it
+.kamal/
+config/
 *.tsbuildinfo
 next-env.d.ts
 
