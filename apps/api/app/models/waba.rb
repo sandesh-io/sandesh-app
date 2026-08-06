@@ -38,7 +38,29 @@ class Waba < ApplicationRecord
 
   scope :primary, -> { where(primary: true) }
 
+  # Meta's daily-conversation tiers, rendered the way the customer counts them:
+  # unique recipients they may start a conversation with in a rolling 24 hours.
+  # Vocabulary verified against Meta's live reference 2026-08-07 —
+  # `whatsapp_business_manager_messaging_limit` on the WABA node and
+  # `max_daily_conversations_per_business` in the business_capability_update
+  # webhook, which share it.
+  TIER_LABELS = {
+    "TIER_50" => "50 customers/24h",
+    "TIER_250" => "250 customers/24h",
+    "TIER_1K" => "1K customers/24h",
+    "TIER_2K" => "2K customers/24h",
+    "TIER_10K" => "10K customers/24h",
+    "TIER_100K" => "100K customers/24h",
+    "TIER_UNLIMITED" => "Unlimited",
+    "UNTIERED" => "Unlimited"
+  }.freeze
+
   def connected? = connection_status == "connected"
+
+  # Nil, not a guess: until Meta has told us the tier — by webhook or by the
+  # Graph read at sync — we do not know it, and the dashboard has to say so
+  # rather than invent a number the customer will plan a campaign around.
+  def messaging_tier_label = TIER_LABELS[messaging_tier.to_s]
 
   # Fabricated by Meta::MockEmbeddedSignup — no Meta id ever carries this prefix.
   def simulated? = waba_id.to_s.start_with?("mock-")

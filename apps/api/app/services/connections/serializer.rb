@@ -8,6 +8,8 @@ module Connections
   module Serializer
     def self.call(workspace)
       credentials = workspace.credentials
+      waba = workspace.primary_waba
+      business = waba&.meta_business || workspace.meta_businesses.first
       {
         connection_state: workspace.connection_state,
         connection_status: workspace.connection_status,
@@ -22,7 +24,24 @@ module Connections
         account_review_status: workspace.account_review_status.to_s,
         waba_id: credentials.waba_id.to_s,
         business_phone_number: workspace.business_phone_number.to_s,
-        quality_rating: workspace.quality_rating,
+
+        # Meta's verification of the BUSINESS — a different axis from
+        # account_review_status above, which is its policy review of the WABA.
+        # Both are shown; neither is inferred from the other.
+        business_verification_status: business&.verification_status || "unknown",
+        business_verification_label: business&.verification_label || "Not checked yet",
+        business_verification_action_required: business&.verification_action_required? || false,
+
+        # Meta's daily conversation limit for the account. nil until Meta has
+        # actually told us — the dashboard says "not known yet" rather than
+        # inventing a number the customer would plan a campaign around.
+        messaging_tier: waba&.messaging_tier,
+        messaging_tier_label: waba&.messaging_tier_label,
+        max_phone_numbers: waba&.max_phone_numbers,
+
+        # Derived from the lines, never from the workspace column: the card and
+        # the line table below it must not be able to disagree.
+        quality_rating: workspace.derived_quality_rating,
 
         mode: workspace.live? ? "live" : "mock",
         force_mock: workspace.force_mock,

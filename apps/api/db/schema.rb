@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_08_07_101500) do
+ActiveRecord::Schema[8.1].define(version: 2026_08_07_102000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -362,7 +362,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_08_07_101500) do
     t.bigint "workspace_id", null: false
     t.index ["meta_business_id"], name: "index_meta_businesses_on_meta_business_id", unique: true
     t.index ["workspace_id"], name: "index_meta_businesses_on_workspace_id"
-    t.check_constraint "verification_status::text = ANY (ARRAY['unknown'::character varying, 'not_verified'::character varying, 'pending'::character varying, 'verified'::character varying, 'failed'::character varying]::text[])", name: "meta_businesses_verification_status_check"
+    t.check_constraint "verification_status::text = ANY (ARRAY['unknown'::character varying, 'expired'::character varying, 'failed'::character varying, 'ineligible'::character varying, 'not_verified'::character varying, 'pending'::character varying, 'pending_need_more_info'::character varying, 'pending_submission'::character varying, 'rejected'::character varying, 'revoked'::character varying, 'verified'::character varying]::text[])", name: "meta_businesses_verification_status_check"
   end
 
   create_table "meta_user_requests", force: :cascade do |t|

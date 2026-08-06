@@ -114,7 +114,6 @@ module V1
       # dashboard card and the onboarding gate can never disagree.
       Connections::Serializer.call(ws).merge(
         phone_number_id: creds.phone_number_id.to_s,
-        messaging_tier: ws.live? ? "1K customers/24h (Tier 1)" : "250 customers/24h (unverified)",
         auto_reply_enabled: ws.auto_reply_enabled,
         business_profile: ws.business_profile.to_s,
         auto_reply_rules: ws.auto_reply_rules,
