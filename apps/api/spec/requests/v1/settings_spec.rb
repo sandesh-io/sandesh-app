@@ -42,6 +42,44 @@ RSpec.describe "V1::Settings" do
       expect(user.workspace.reload.access_token).to eq("EAAG-secret")
     end
 
+    # Whatsapp::Credentials reads the primary WABA row before the workspace
+    # column. Without the mirror, a customer fixing a dead connection here would
+    # keep sending with the credential the WABA row still held.
+    describe "mirroring onto the asset graph" do
+      let!(:waba) { create(:waba, workspace: user.workspace, waba_id: "777001", access_token: "old-token") }
+
+      it "re-points the primary WABA at the hand-pasted token" do
+        patch "/v1/settings",
+              params: { phone_number_id: "555010", access_token: "EAAG-fixed" },
+              headers: auth_headers(user), as: :json
+
+        expect(waba.reload).to have_attributes(access_token: "EAAG-fixed", token_source: "manual")
+        expect(user.workspace.reload.credentials.access_token).to eq("EAAG-fixed")
+      end
+
+      it "re-points the primary slot rather than adding a second WABA" do
+        patch "/v1/settings", params: { waba_id: "777002" }, headers: auth_headers(user), as: :json
+
+        expect(user.workspace.reload.wabas.count).to eq(1)
+        expect(waba.reload.waba_id).to eq("777002")
+      end
+
+      it "leaves the WABA's token alone when only demo mode is toggled" do
+        patch "/v1/settings", params: { force_mock: true }, headers: auth_headers(user), as: :json
+
+        expect(waba.reload.access_token).to eq("old-token")
+      end
+
+      it "refuses to steal a WABA another workspace already holds" do
+        create(:waba, workspace: create(:workspace), waba_id: "777099")
+
+        patch "/v1/settings", params: { waba_id: "777099" }, headers: auth_headers(user), as: :json
+
+        expect(response).to have_http_status(:ok)
+        expect(waba.reload.waba_id).to eq("777001")
+      end
+    end
+
     it "reports environment credentials without a stored token" do
       with_env("WHATSAPP_ACCESS_TOKEN" => "env-token", "WHATSAPP_PHONE_NUMBER_ID" => "111") do
         get "/v1/settings", headers: auth_headers(user)
