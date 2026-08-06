@@ -81,6 +81,66 @@ RSpec.describe Whatsapp::Credentials do
     end
   end
 
+  # Meta scopes the access token to the WABA, so the asset graph — not the
+  # workspace — is where a token comes from once one exists.
+  describe "WABA resolution" do
+    let(:workspace) { create(:workspace, :live) }
+    let!(:primary) { create(:waba, workspace:, waba_id: "WABA-P", access_token: "primary-token") }
+
+    it "prefers the primary WABA's token over the legacy workspace columns" do
+      expect(described_class.for(workspace)).to have_attributes(access_token: "primary-token", waba_id: "WABA-P")
+    end
+
+    it "falls back to the legacy columns when the primary WABA carries no token" do
+      primary.update!(access_token: nil)
+
+      expect(described_class.for(workspace)).to have_attributes(access_token: "EAAG-test-token", waba_id: "WABA-P")
+    end
+
+    it "falls back entirely for a workspace that has no WABA row yet" do
+      primary.destroy!
+
+      expect(described_class.for(workspace)).to have_attributes(access_token: "EAAG-test-token", waba_id: "20000000001")
+    end
+
+    it "resolves the primary WABA for a line that names none of its own" do
+      line = workspace.default_phone_number
+
+      expect(described_class.for(workspace, phone_number: line).access_token).to eq("primary-token")
+    end
+
+    describe "a second WABA" do
+      let!(:second) { create(:waba, workspace:, primary: false, waba_id: "WABA-S", access_token: "second-token") }
+      let(:line) { create(:phone_number, workspace:, waba: second, meta_phone_number_id: "PN-SECOND") }
+
+      it "sends on its own token and its own WABA id" do
+        expect(described_class.for(workspace, phone_number: line)).to have_attributes(
+          access_token: "second-token", waba_id: "WABA-S", phone_number_id: "PN-SECOND"
+        )
+      end
+
+      # The whole point of the asset graph. Falling back here would send on the
+      # first WABA's account, under its quality rating, on its bill.
+      it "never borrows the primary WABA's token when its own is missing" do
+        second.update!(access_token: nil)
+
+        creds = described_class.for(workspace, phone_number: line)
+        expect(creds.access_token).to be_nil
+        expect(creds.configured?).to be(false)
+      end
+
+      it "never borrows the environment's token either" do
+        second.update!(access_token: nil)
+
+        with_env("WHATSAPP_ACCESS_TOKEN" => "env-token", "WHATSAPP_WABA_ID" => "env-waba") do
+          expect(described_class.for(workspace, phone_number: line)).to have_attributes(
+            access_token: nil, waba_id: "WABA-S"
+          )
+        end
+      end
+    end
+  end
+
   describe ".source_for" do
     it "is none / environment / workspace in that order of specificity" do
       expect(described_class.source_for(workspace)).to eq("none")

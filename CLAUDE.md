@@ -46,6 +46,11 @@ cd apps/api && bundle exec rspec
 5. **Receipts arrive out of order:** only `Message#advance_status!` may change message status (forward-only). Campaign counters move via `Campaign.update_counters` (atomic), never `counts[:x] += 1`.
 6. **Mock vs live:** `Whatsapp::Client.for(phone_number)` picks transport; callers never branch on mode. Mock mode must stay a faithful simulation of the same code paths. `Workspace#live?` is **derived** — credentials resolve (`Whatsapp::Credentials`: workspace column → ENV) and `force_mock` is off; the `mode` column is synced back-compat only, never branch on it. Go-live runbook: `docs/GO_LIVE.md`.
 7. **Every conversation and message lives on exactly one line** (`phone_number_id`, thread unique per `(phone_number_id, contact_id)`). Sends go out on an explicit `PhoneNumber`; non-default lines need their own Meta id and never fall back to the default number's credentials. Consent stays contact-level (runs to the business, not the line). Full invariants: `docs/MULTI_NUMBER.md`.
+8. **Meta's asset chain is rows, not columns** (`Workspace → MetaBusiness → Waba → PhoneNumber`). The
+access token is scoped to the WABA, so credentials resolve `phone_number.waba` → workspace
+`primary_waba` → legacy `workspaces` columns → ENV — and only the PRIMARY WABA may use that
+fallback. A second WABA's line sends on its own token or on nothing. `workspaces` credential
+columns are still dual-written and authoritative (step 3 of `docs/ASSET_GRAPH.md` is not done).
 
 ## Database discipline
 

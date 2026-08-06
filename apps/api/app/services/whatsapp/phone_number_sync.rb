@@ -21,10 +21,17 @@ module Whatsapp
     def initialize(workspace)
       @workspace = workspace
       @credentials = workspace.credentials
+      # The workspace's own assets: the primary WABA row, else the legacy
+      # columns it was backfilled from. Deliberately NOT workspace.credentials —
+      # that resolves the ENV fallback, and in a shared-ENV install every
+      # workspace would sync the same WABA's numbers.
+      @waba = workspace.primary_waba
+      @own_token = @waba&.access_token.presence || workspace.access_token.presence
+      @own_waba_id = @waba&.waba_id.presence || workspace.waba_id.presence
     end
 
     def call
-      unless @workspace.access_token.present? && @workspace.waba_id.present?
+      unless @own_token.present? && @own_waba_id.present?
         return Result.new(ok: false, synced: 0, skipped: [],
                           error: "Add this workspace's own access token and WABA ID in Settings first.")
       end
@@ -43,7 +50,7 @@ module Whatsapp
       # Deliberately omits messaging_limit_tier — Meta deprecated it and the
       # replacement name didn't reconfirm; an unknown field name in `fields=`
       # fails the WHOLE request with error 100, taking every number with it.
-      url = "https://graph.facebook.com/#{@credentials.graph_version}/#{@workspace.waba_id}/phone_numbers" \
+      url = "https://graph.facebook.com/#{@credentials.graph_version}/#{@own_waba_id}/phone_numbers" \
             "?fields=id,display_phone_number,verified_name,quality_rating,code_verification_status,status,name_status"
       MAX_PAGES.times do
         json = fetch(url)
@@ -61,7 +68,7 @@ module Whatsapp
     def fetch(url)
       uri = URI(url)
       req = Net::HTTP::Get.new(uri)
-      req["Authorization"] = "Bearer #{@workspace.access_token}"
+      req["Authorization"] = "Bearer #{@own_token}"
       res = Net::HTTP.start(uri.hostname, uri.port, use_ssl: true, open_timeout: 5, read_timeout: 10) { |http| http.request(req) }
       json = JSON.parse(res.body) rescue {}
       return json if res.is_a?(Net::HTTPSuccess)
