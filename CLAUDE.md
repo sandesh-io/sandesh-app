@@ -20,6 +20,7 @@ DB: `sandesh_development` / `sandesh_test`.
 exception, in exactly two forms: message/status events by
 `PhoneNumber.find_by(meta_phone_number_id: metadata.phone_number_id)`, and WABA-level events
 (`account_update`, `phone_number_*_update`, which carry no phone number) by
+`Waba.find_by(waba_id: entry.id)&.workspace`, falling back to the legacy
 `Workspace.find_by(waba_id: entry.id)`. Both fail closed — no match means drop it, never guess.
 Dev login: `owner@sandesh.dev` / `password1234`.
 FE stores the token in localStorage (`src/lib/api.ts`), 401 → redirect `/login`.

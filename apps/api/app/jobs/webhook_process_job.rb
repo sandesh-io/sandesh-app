@@ -111,7 +111,12 @@ class WebhookProcessJob < ApplicationJob
   # these events name no phone number, so there is nothing to guess with, and
   # guessing a tenant here would flip the wrong customer's connection off.
   def process_account_change(waba_id, field, value)
-    workspace = waba_id.presence && Workspace.find_by(waba_id: waba_id)
+    # Asset graph first, legacy column as fallback: a WABA connected before the
+    # graph existed (or one whose backfill was skipped) still has to route, and
+    # degrading to the old lookup is exactly the pre-graph behaviour. Both fail
+    # closed — no match, no guess.
+    workspace = waba_id.presence &&
+                (Waba.find_by(waba_id: waba_id)&.workspace || Workspace.find_by(waba_id: waba_id))
     return if workspace.nil?
 
     case field
