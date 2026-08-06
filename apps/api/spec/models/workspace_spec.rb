@@ -152,6 +152,21 @@ RSpec.describe Workspace do
     end
   end
 
+  # Dependent-destroy runs in declaration order and the asset graph adds two
+  # more FKs to get wrong: wabas point at meta_businesses, phone_numbers point
+  # at wabas. Out of order, the workspace row delete dies on an FK.
+  it "tears down businesses, WABAs and lines in FK-safe order" do
+    workspace = create(:workspace, :live)
+    business = create(:meta_business, workspace:)
+    waba = create(:waba, workspace:, meta_business: business)
+    create(:phone_number, workspace:, waba:)
+
+    expect { workspace.destroy! }
+      .to change(Waba, :count).by(-1)
+      .and change(MetaBusiness, :count).by(-1)
+      .and change(PhoneNumber, :count).by(-2)
+  end
+
   it "keeps one two-step PIN, because Meta asks for the same one again" do
     workspace = create(:workspace)
 

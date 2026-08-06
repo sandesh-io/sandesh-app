@@ -13,6 +13,14 @@ class Workspace < ApplicationRecord
   has_many :message_templates, dependent: :destroy
   has_many :messages, dependent: :destroy
   has_many :segments, dependent: :destroy
+  # Asset graph (Workspace → Business → WABA → Phone). Order matters again:
+  # wabas reference meta_businesses, so the WABAs go first; both go before
+  # phone_numbers, whose waba_id is nullified by the WABA destroy.
+  has_many :wabas, dependent: :destroy
+  has_many :meta_businesses, dependent: :destroy
+  # The WABA a line falls back to when it names none of its own — and the only
+  # WABA whose credentials may fall back to the legacy workspace columns.
+  has_one :primary_waba, -> { where(primary: true) }, class_name: "Waba", inverse_of: :workspace, dependent: nil
   # Last on purpose: conversations and messages reference phone_numbers, so they
   # must be destroyed first or the FK blocks the row deletes.
   has_many :phone_numbers, dependent: :destroy

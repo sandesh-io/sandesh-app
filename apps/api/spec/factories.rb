@@ -10,6 +10,23 @@ FactoryBot.define do
     end
   end
 
+  factory :meta_business do
+    workspace
+    sequence(:meta_business_id) { |n| "5000000#{format('%04d', n)}" }
+    name { "Bright Coffee Pty Ltd" }
+  end
+
+  # The asset-graph node that holds the token. `primary` defaults true and is
+  # DB-unique per workspace — a second WABA on the same workspace must be
+  # created with `primary: false`.
+  factory :waba do
+    workspace
+    sequence(:waba_id) { |n| "4000000#{format('%04d', n)}" }
+    access_token { "EAAG-waba-token" }
+    token_source { "embedded_signup" }
+    connection_status { "connected" }
+  end
+
   # Rarely needed directly: creating a workspace already creates its default
   # row (Workspace#sync_default_phone_number). This is for explicit extra lines.
   factory :phone_number do
