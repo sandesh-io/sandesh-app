@@ -25,7 +25,7 @@ class MessageTemplate < ApplicationRecord
   validates :body, presence: true, length: { maximum: BODY_MAX }
   validates :header_text, length: { maximum: HEADER_TEXT_MAX }, allow_blank: true
   validates :footer_text, length: { maximum: FOOTER_MAX }, allow_blank: true
-  validate :marketing_body_includes_opt_out
+  validate :marketing_body_includes_opt_out, if: :authoring_marketing_copy?
   validate :buttons_are_valid
   # Mirrors the DB CHECK: a platform takedown always carries its reason.
   validates :blocked_reason, presence: true, if: -> { blocked_at.present? }
@@ -45,6 +45,31 @@ class MessageTemplate < ApplicationRecord
     update!(blocked_at: nil, blocked_reason: nil)
   end
 
+  # Meta rejects most marketing templates without an opt-out line, and
+  # AU Spam Act / UK PECR require a working unsubscribe anyway.
+  # Meta accepts the opt-out in the body, the footer, or a Stop quick-reply button.
+  OPT_OUT = /stop|unsubscribe|opt.?out/i
+
+  # Public because it is asked twice for different reasons: as a validation on
+  # templates we author, and as a check on templates Meta re-categorises INTO
+  # marketing behind our back (WebhookProcessJob), where the validation never runs.
+  def opt_out_present?
+    body.to_s.match?(OPT_OUT) ||
+      footer_text.to_s.match?(OPT_OUT) ||
+      Array(buttons).any? { |b| b["type"] == "quick_reply" && b["text"].to_s.match?(OPT_OUT) }
+  end
+
+  # The send-side gate. Meta re-categorising an approved template into MARKETING
+  # (template_category_update) produces exactly this row: marketing content with
+  # no unsubscribe. AU Spam Act 2003 s18 and UK PECR reg 22(3)(c) require the
+  # opt-out to be IN the message and are NOT discharged by holding consent — so
+  # this has to stop the send, not merely warn. Checked at the send path rather
+  # than as a validation because the row must still be writable: Meta's own
+  # PAUSED verdict for this template arrives by webhook and must land.
+  def missing_marketing_opt_out?
+    category == "MARKETING" && !opt_out_present?
+  end
+
   def variable_count
     body.scan(/\{\{(\d+)\}\}/).flatten.map(&:to_i).max.to_i
   end
@@ -60,15 +85,21 @@ class MessageTemplate < ApplicationRecord
 
   private
 
-  # Meta rejects most marketing templates without an opt-out line, and
-  # AU Spam Act / UK PECR require a working unsubscribe anyway.
-  # Meta accepts the opt-out in the body, the footer, or a Stop quick-reply button.
-  OPT_OUT = /stop|unsubscribe|opt.?out/i
+  # Only while WE are authoring the copy. Meta re-categorising an approved
+  # template into MARKETING writes a row this validation rejects; as an
+  # unconditional record-level validation it would then fail EVERY later save —
+  # Meta's PAUSED/REJECTED verdict (WebhookProcessJob), a re-sync from Meta
+  # (Templates::Import) and the operator's block! all use update!/save. Losing
+  # Meta's pause on precisely the templates that earned one is worse than the
+  # invalid row; #missing_marketing_opt_out? is what protects recipients.
+  def authoring_marketing_copy?
+    new_record? || will_save_change_to_body? || will_save_change_to_category? ||
+      will_save_change_to_footer_text? || will_save_change_to_buttons?
+  end
 
   def marketing_body_includes_opt_out
     return unless category == "MARKETING" && body.present?
-    return if body.match?(OPT_OUT) || footer_text.to_s.match?(OPT_OUT)
-    return if Array(buttons).any? { |b| b["type"] == "quick_reply" && b["text"].to_s.match?(OPT_OUT) }
+    return if opt_out_present?
 
     errors.add(:base, "marketing templates need an opt-out — add “Reply STOP to opt out” to the body or footer, or a Stop button")
   end

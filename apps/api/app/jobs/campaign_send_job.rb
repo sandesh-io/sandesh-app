@@ -23,6 +23,10 @@ class CampaignSendJob < ApplicationJob
     # Same kill-switch shape for a template the operator blocked mid-send: stop
     # quietly, leave the campaign visibly frozen in "sending".
     return if campaign.message_template.blocked?
+    # Same shape again for a template Meta re-categorised into MARKETING mid-send
+    # without an opt-out line: every remaining message would be a non-compliant
+    # commercial message, so stop and leave the campaign visibly frozen.
+    return if campaign.message_template.missing_marketing_opt_out?
     return if campaign.messages.exists?(contact_id: contact.id)
 
     # Consent may have changed since enqueue. The skip must shrink the finish line:

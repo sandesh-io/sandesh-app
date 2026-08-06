@@ -94,6 +94,11 @@ module V1
       if template.blocked?
         return render json: { error: "This template has been blocked by the platform." }, status: :unprocessable_entity
       end
+      # The per-message unsubscribe duty is per message, not per blast — a 1:1
+      # marketing send with no opt-out breaches it exactly as a campaign does.
+      if template.missing_marketing_opt_out?
+        return render json: { error: CampaignsController::MARKETING_OPT_OUT_ERROR }, status: :unprocessable_entity
+      end
 
       values = Array(params[:variable_values]).map(&:to_s)
       result = Whatsapp::Client.for(convo.phone_number).send_template(contact:, template:, values:)

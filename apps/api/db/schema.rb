@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_08_07_100000) do
+ActiveRecord::Schema[8.1].define(version: 2026_08_07_101500) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -299,6 +299,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_08_07_100000) do
     t.text "body", null: false
     t.jsonb "buttons", default: [], null: false
     t.string "category", null: false
+    t.datetime "category_updated_at"
     t.datetime "created_at", null: false
     t.string "footer_text"
     t.string "header_text"
@@ -306,7 +307,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_08_07_100000) do
     t.string "language", default: "en", null: false
     t.string "meta_template_id"
     t.string "name", null: false
+    t.string "pending_category"
+    t.datetime "pending_category_at"
     t.string "quality_rating", default: "UNKNOWN", null: false
+    t.datetime "quality_updated_at"
     t.text "rejected_reason"
     t.jsonb "sample_values", default: [], null: false
     t.string "status", default: "draft", null: false

@@ -1,5 +1,12 @@
 module V1
   class CampaignsController < ApplicationController
+    # Meta re-categorised this template into MARKETING after approving it, and
+    # the copy carries no unsubscribe. Editing an approved template happens in
+    # WhatsApp Manager, not here, so the message says where to go.
+    MARKETING_OPT_OUT_ERROR =
+      "Meta re-categorised this template as marketing, and marketing messages must carry an unsubscribe. " \
+      "Edit it in WhatsApp Manager (it will need re-approval), then re-sync your templates.".freeze
+
     def index
       render json: current_workspace.campaigns.order(created_at: :desc).map { |c| serialize(c) }
     end
@@ -43,6 +50,9 @@ module V1
       if campaign.message_template.blocked?
         return render json: { error: "This template has been blocked by the platform." }, status: :unprocessable_entity
       end
+      if campaign.message_template.missing_marketing_opt_out?
+        return render json: { error: MARKETING_OPT_OUT_ERROR }, status: :unprocessable_entity
+      end
       if campaign.audience.none?
         return render json: { error: "No opted-in contacts match this audience." }, status: :unprocessable_entity
       end
@@ -85,6 +95,9 @@ module V1
       # job no-op into a silent freeze.
       if campaign.message_template.blocked?
         return conflict("This template has been blocked by the platform.")
+      end
+      if campaign.message_template.missing_marketing_opt_out?
+        return conflict(MARKETING_OPT_OUT_ERROR)
       end
 
       remaining = []
