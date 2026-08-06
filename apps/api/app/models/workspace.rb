@@ -100,6 +100,11 @@ class Workspace < ApplicationRecord
   # not cost the customer their contacts, threads or templates.
   def connection_lost!(reason)
     update!(connection_status: "connection_lost", connection_error: reason.to_s.presence, token_verified_at: nil)
+    # Dual-write while the columns are still authoritative: a WABA row left
+    # reading "connected" after Meta cut us off would become a lie the moment
+    # the asset graph starts driving the UI.
+    primary_waba&.update!(connection_status: "connection_lost", connection_error: reason.to_s.presence,
+                          token_verified_at: nil)
   end
 
   # Six digits, generated once and kept: Meta asks for the same PIN again to
