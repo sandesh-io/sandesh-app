@@ -8,8 +8,33 @@ class WebhookProcessJob < ApplicationJob
   # by the WABA id Meta puts in `entry.id` instead of by phone number — the
   # SECOND documented exception to "never resolve a workspace outside
   # current_user.workspace" (see CLAUDE.md). Field names and payload shapes
-  # verified against Meta's webhook reference on 2026-08-03.
-  ACCOUNT_FIELDS = %w[account_update phone_number_quality_update phone_number_name_update].freeze
+  # verified against Meta's webhook reference on 2026-08-03, and re-verified
+  # for the two additions on 2026-08-07.
+  ACCOUNT_FIELDS = %w[
+    account_update
+    account_review_update
+    business_capability_update
+    phone_number_quality_update
+    phone_number_name_update
+  ].freeze
+
+  # Meta's verdicts on a WABA policy review. Anything outside this list is a
+  # vocabulary we don't understand — recording it would put an unreadable string
+  # in front of the customer.
+  REVIEW_DECISIONS = %w[APPROVED REJECTED PENDING DEFERRED].freeze
+
+  # `max_daily_conversation_per_phone` is the deprecated integer form of the
+  # tier (removed February 2026) and Meta's own reference still shows a raw
+  # integer in the example payload for the replacement key. Normalising both
+  # into the TIER_* vocabulary keeps one column speaking one language.
+  CONVERSATION_CAP_TIERS = {
+    250 => "TIER_250",
+    1_000 => "TIER_1K",
+    2_000 => "TIER_2K",
+    10_000 => "TIER_10K",
+    100_000 => "TIER_100K",
+    -1 => "TIER_UNLIMITED"
+  }.freeze
 
   # The customer's WhatsApp account is no longer reachable through Sandesh:
   # they removed the app, offboarded, deleted the account, or Meta banned it.
@@ -37,7 +62,7 @@ class WebhookProcessJob < ApplicationJob
         end
 
         if ACCOUNT_FIELDS.include?(change["field"])
-          process_account_change(entry["id"].to_s, change["field"], change["value"] || {})
+          process_account_change(entry["id"].to_s, change["field"], change["value"] || {}, entry_time(entry))
           next
         end
 
@@ -110,20 +135,102 @@ class WebhookProcessJob < ApplicationJob
   # Account-level events, routed by the WABA id in entry.id. No match → drop it:
   # these events name no phone number, so there is nothing to guess with, and
   # guessing a tenant here would flip the wrong customer's connection off.
-  def process_account_change(waba_id, field, value)
+  def process_account_change(waba_id, field, value, event_time)
     # Asset graph first, legacy column as fallback: a WABA connected before the
     # graph existed (or one whose backfill was skipped) still has to route, and
     # degrading to the old lookup is exactly the pre-graph behaviour. Both fail
     # closed — no match, no guess.
-    workspace = waba_id.presence &&
-                (Waba.find_by(waba_id: waba_id)&.workspace || Workspace.find_by(waba_id: waba_id))
+    waba = waba_id.presence && Waba.find_by(waba_id: waba_id)
+    workspace = waba&.workspace || (waba_id.presence && Workspace.find_by(waba_id: waba_id))
     return if workspace.nil?
+
+    # Matched by the legacy column: the row this workspace's credentials already
+    # resolve through is where its WABA-level facts belong. Still possibly nil —
+    # a pre-graph workspace with no row at all — and every handler that writes to
+    # the graph must tolerate that.
+    waba ||= workspace.primary_waba
 
     case field
     when "account_update" then apply_account_update(workspace, value)
+    when "account_review_update" then apply_account_review(workspace, waba, value, event_time)
+    when "business_capability_update" then apply_business_capability(workspace, waba, value, event_time)
     when "phone_number_quality_update" then apply_quality_update(workspace, value)
     when "phone_number_name_update" then apply_name_update(workspace, value)
     end
+  end
+
+  # Meta's clock for the event, not ours: queue latency and retries mean the
+  # order these land in says nothing about the order they happened in. Absent or
+  # zero → nil, and the caller degrades to last-write-wins (today's behaviour).
+  def entry_time(entry)
+    ts = entry["time"].to_i
+    ts.positive? ? Time.zone.at(ts) : nil
+  end
+
+  # True when this event predates the one already recorded on the row. Both
+  # anchors must be present to compare — an unanchored event can't be shown to
+  # be stale, and refusing it would drop the first real signal.
+  def stale?(recorded_at, event_time)
+    recorded_at.present? && event_time.present? && event_time < recorded_at
+  end
+
+  # The outcome of Meta's policy review of the whole WABA. Deliberately separate
+  # from business verification (MetaBusiness#verification_status): different
+  # axis, different failure, and inferring one from the other would tell a
+  # customer they're verified when Meta only means they aren't banned.
+  def apply_account_review(workspace, waba, value, event_time)
+    decision = value["decision"].to_s.upcase.presence
+    return unless REVIEW_DECISIONS.include?(decision)
+    return if stale?(waba&.account_review_at, event_time)
+
+    previous = waba&.account_review_status || workspace.account_review_status
+    waba&.update!(account_review_status: decision, account_review_at: event_time || Time.current)
+    # Dual-write: the workspaces columns are still authoritative back-compat and
+    # the connection card reads them (docs/ASSET_GRAPH.md step 3 is not done).
+    workspace.update!(account_review_status: decision)
+
+    return if decision == previous || decision == "APPROVED"
+
+    notify(workspace, "WhatsApp account review",
+           decision == "REJECTED" ?
+             "Meta rejected the review of your WhatsApp Business Account. Check WhatsApp Manager for the reason." :
+             "Meta is reviewing your WhatsApp Business Account (#{decision.downcase}).")
+  end
+
+  # Portfolio-level capability: how many conversations a day this account may
+  # start, and how many numbers it may hold. No display_phone_number in the
+  # payload — this describes the account, never one line.
+  def apply_business_capability(workspace, waba, value, event_time)
+    return if waba.nil? # pre-graph workspace: nowhere truthful to put this
+    return if stale?(waba.capability_updated_at, event_time)
+
+    tier = normalized_tier(value["max_daily_conversations_per_business"]) ||
+           normalized_tier(value["max_daily_conversation_per_phone"])
+    max_numbers = value["max_phone_numbers_per_waba"] || value["max_phone_numbers_per_business"]
+
+    updates = { messaging_tier: tier, max_phone_numbers: max_numbers&.to_i }.compact
+    return if updates.empty?
+
+    previous = waba.messaging_tier
+    waba.update!(updates.merge(capability_updated_at: event_time || Time.current))
+
+    # Only a real change is news, and only once the customer had a tier to
+    # compare against — the first sync is not a "limit change".
+    return unless tier && previous.present? && tier != previous
+
+    notify(workspace, "Messaging limit updated",
+           "Meta moved your WhatsApp Business Account to the #{tier} daily conversation limit.")
+  end
+
+  # Accepts both shapes Meta ships: the TIER_* string and the raw daily cap
+  # (deprecated February 2026, and still what the reference's own example
+  # payload shows). Anything else is an unknown vocabulary — drop it rather
+  # than store a number where the UI expects a tier.
+  def normalized_tier(raw)
+    return nil if raw.nil? || raw.to_s.strip.empty?
+    return raw.to_s if raw.to_s.start_with?("TIER_")
+
+    CONVERSATION_CAP_TIERS[raw.to_i]
   end
 
   def apply_account_update(workspace, value)
