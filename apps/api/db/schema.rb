@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_08_03_120000) do
+ActiveRecord::Schema[8.1].define(version: 2026_08_06_120000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -348,6 +348,19 @@ ActiveRecord::Schema[8.1].define(version: 2026_08_03_120000) do
     t.check_constraint "status::text = ANY (ARRAY['queued'::character varying::text, 'sent'::character varying::text, 'delivered'::character varying::text, 'read'::character varying::text, 'failed'::character varying::text])", name: "messages_status_check"
   end
 
+  create_table "meta_businesses", force: :cascade do |t|
+    t.datetime "created_at", null: false
+    t.string "meta_business_id", null: false
+    t.string "name"
+    t.datetime "updated_at", null: false
+    t.string "verification_status", default: "unknown", null: false
+    t.datetime "verified_at"
+    t.bigint "workspace_id", null: false
+    t.index ["meta_business_id"], name: "index_meta_businesses_on_meta_business_id", unique: true
+    t.index ["workspace_id"], name: "index_meta_businesses_on_workspace_id"
+    t.check_constraint "verification_status::text = ANY (ARRAY['unknown'::character varying, 'not_verified'::character varying, 'pending'::character varying, 'verified'::character varying, 'failed'::character varying]::text[])", name: "meta_businesses_verification_status_check"
+  end
+
   create_table "meta_user_requests", force: :cascade do |t|
     t.datetime "completed_at"
     t.string "confirmation_code"
@@ -398,9 +411,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_08_03_120000) do
     t.string "quality_rating"
     t.datetime "registered_at"
     t.datetime "updated_at", null: false
+    t.bigint "waba_id"
     t.bigint "workspace_id", null: false
     t.index ["assigned_user_id"], name: "index_phone_numbers_on_assigned_user_id"
     t.index ["meta_phone_number_id"], name: "index_phone_numbers_on_meta_phone_number_id", unique: true, where: "(meta_phone_number_id IS NOT NULL)"
+    t.index ["waba_id"], name: "index_phone_numbers_on_waba_id"
     t.index ["workspace_id"], name: "index_phone_numbers_on_workspace_id"
     t.index ["workspace_id"], name: "index_phone_numbers_one_campaign_line", unique: true, where: "((purpose)::text = 'campaign'::text)"
     t.check_constraint "purpose::text = ANY (ARRAY['shared'::character varying, 'personal'::character varying, 'campaign'::character varying]::text[])", name: "phone_numbers_purpose_check"
@@ -433,6 +448,33 @@ ActiveRecord::Schema[8.1].define(version: 2026_08_03_120000) do
     t.index ["workspace_id"], name: "index_users_on_workspace_id"
     t.check_constraint "email::text = lower(email::text)", name: "users_email_lower_check"
     t.check_constraint "role::text = ANY (ARRAY['owner'::character varying::text, 'member'::character varying::text])", name: "users_role_check"
+  end
+
+  create_table "wabas", force: :cascade do |t|
+    t.text "access_token"
+    t.string "account_review_status"
+    t.datetime "connected_at"
+    t.text "connection_error"
+    t.string "connection_status", default: "not_connected", null: false
+    t.datetime "created_at", null: false
+    t.string "currency"
+    t.bigint "meta_business_id"
+    t.string "meta_system_user_id"
+    t.string "name"
+    t.boolean "primary", default: true, null: false
+    t.datetime "subscribed_at"
+    t.string "timezone_id"
+    t.string "token_source", default: "embedded_signup", null: false
+    t.datetime "token_verified_at"
+    t.datetime "updated_at", null: false
+    t.string "waba_id", null: false
+    t.bigint "workspace_id", null: false
+    t.index ["meta_business_id"], name: "index_wabas_on_meta_business_id"
+    t.index ["waba_id"], name: "index_wabas_on_waba_id", unique: true
+    t.index ["workspace_id"], name: "index_wabas_on_workspace_id"
+    t.index ["workspace_id"], name: "index_wabas_one_primary_per_workspace", unique: true, where: "\"primary\""
+    t.check_constraint "connection_status::text = ANY (ARRAY['not_connected'::character varying, 'connecting'::character varying, 'connected'::character varying, 'connection_lost'::character varying, 'disconnected'::character varying]::text[])", name: "wabas_connection_status_check"
+    t.check_constraint "token_source::text = ANY (ARRAY['manual'::character varying, 'embedded_signup'::character varying]::text[])", name: "wabas_token_source_check"
   end
 
   create_table "webhook_events", force: :cascade do |t|
@@ -505,11 +547,15 @@ ActiveRecord::Schema[8.1].define(version: 2026_08_03_120000) do
   add_foreign_key "messages", "contacts"
   add_foreign_key "messages", "phone_numbers"
   add_foreign_key "messages", "workspaces"
+  add_foreign_key "meta_businesses", "workspaces"
   add_foreign_key "meta_user_requests", "workspaces"
   add_foreign_key "notifications", "users"
   add_foreign_key "notifications", "workspaces"
   add_foreign_key "phone_numbers", "users", column: "assigned_user_id", on_delete: :nullify
+  add_foreign_key "phone_numbers", "wabas"
   add_foreign_key "phone_numbers", "workspaces"
   add_foreign_key "segments", "workspaces"
   add_foreign_key "users", "workspaces", on_delete: :cascade
+  add_foreign_key "wabas", "meta_businesses"
+  add_foreign_key "wabas", "workspaces"
 end
