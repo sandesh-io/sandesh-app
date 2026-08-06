@@ -26,6 +26,38 @@ module Meta
       return EmbeddedSignup::Result.new(ok: false, error: "Simulated sign-up is disabled — this server is connected to Meta.") unless self.class.available?
 
       suffix = SecureRandom.hex(4)
+      ApplicationRecord.transaction { persist!(suffix) }
+      ConnectionSyncJob.perform_later(@workspace.id)
+      EmbeddedSignup::Result.new(ok: true, error: nil)
+    end
+
+    private
+
+    # Same dual-write as the real flow (asset-graph rows first, so the default
+    # line has a primary WABA to hang off), because the point of the simulation
+    # is that every downstream path behaves exactly as it will for a customer.
+    def persist!(suffix)
+      business = MetaBusiness.record!(
+        workspace: @workspace,
+        meta_business_id: "mock-business-#{suffix}",
+        name: @workspace.name
+      )
+      waba = Waba.record_connection!(
+        workspace: @workspace,
+        waba_id: "mock-waba-#{suffix}",
+        business: business,
+        attributes: {
+          name: @workspace.name,
+          access_token: "mock-token-#{suffix}",
+          token_source: "embedded_signup",
+          account_review_status: "APPROVED",
+          connection_status: "connected",
+          connected_at: Time.current,
+          token_verified_at: Time.current,
+          subscribed_at: Time.current
+        }
+      )
+
       @workspace.update!(
         # The fabricated token would otherwise make live? true and point every
         # send at the real Graph API. force_mock keeps Whatsapp::Client.for on
@@ -46,8 +78,7 @@ module Meta
         token_verified_at: Time.current,
         connection_error: nil
       )
-      ConnectionSyncJob.perform_later(@workspace.id)
-      EmbeddedSignup::Result.new(ok: true, error: nil)
+      @workspace.phone_numbers.where(waba_id: nil).update_all(waba_id: waba.id, updated_at: Time.current) if waba
     end
   end
 end

@@ -1,26 +1,36 @@
 module Whatsapp
   # Resolves WhatsApp Business Platform credentials for a workspace.
   #
-  # Resolution order per field: workspace column → environment variable, where
-  # the environment step is gated to the ONE workspace `.env` belongs to (see
-  # .env_fallback?). Every other tenant resolves its own columns or nothing.
+  # Resolution order per field: WABA row → workspace column → environment
+  # variable, where the environment step is gated to the ONE workspace `.env`
+  # belongs to (see .env_fallback?). Every other tenant resolves its own columns
+  # or nothing.
   #
   # WHATSAPP_ACCESS_TOKEN is the canonical env name; WHATSAPP_TOKEN is still read
   # for back-compat with existing `.env` files.
   Credentials = Data.define(:access_token, :phone_number_id, :waba_id, :app_secret, :graph_version) do
-    # A specific line can override the phone_number_id (its meta id); token and
-    # WABA stay workspace-level — Meta scopes the access token to the WABA, so
-    # every line under a workspace shares them.
+    # Meta scopes the access token to the WABA, so the token comes from the
+    # WABA the line hangs off — `phone_number.waba`, else the workspace's
+    # primary WABA. A specific line can also override the phone_number_id (its
+    # meta id).
     #
-    # Only the DEFAULT line may fall back to the workspace column / ENV: a
-    # further line with no Meta id must resolve to nothing (configured? false)
-    # rather than silently send through the default number.
+    # Two fail-closed rules, both about never borrowing another asset's
+    # identity:
+    #   - Only the DEFAULT line may fall back to the workspace column / ENV for
+    #     its phone_number_id: a further line with no Meta id resolves to
+    #     nothing (configured? false) rather than silently send through the
+    #     default number.
+    #   - Only the PRIMARY WABA may fall back to the legacy workspace columns /
+    #     ENV for its token: those columns hold the primary WABA's token (that
+    #     is where the backfill came from), so a SECOND WABA falling back would
+    #     send on the first WABA's account, rating and bill.
     def self.for(workspace, phone_number: nil)
       env = env_fallback?(workspace) ? ENV : {}
+      waba = resolve_waba(workspace, phone_number)
       new(
-        access_token: first_present(workspace.access_token, env["WHATSAPP_ACCESS_TOKEN"], env["WHATSAPP_TOKEN"]),
+        access_token: resolve_token(workspace, waba, env),
         phone_number_id: resolve_phone_number_id(workspace, phone_number, env),
-        waba_id: first_present(workspace.waba_id, env["WHATSAPP_WABA_ID"]),
+        waba_id: resolve_waba_id(workspace, waba, env),
         # App-level, not tenant-level, so both stay ungated: the app secret
         # verifies webhook signatures for Sandesh's single Meta app, and the
         # Graph version is the same wire format for every tenant. Neither is a
@@ -49,6 +59,27 @@ module Whatsapp
 
     def self.first_present(*values) = values.find(&:present?)
 
+    # The line's own WABA wins; otherwise the workspace's primary one. A
+    # workspace that never connected (or connected before the asset graph
+    # existed) has neither, and every field falls through to the legacy columns
+    # exactly as before.
+    def self.resolve_waba(workspace, phone_number)
+      phone_number&.waba || workspace.primary_waba
+    end
+
+    def self.resolve_token(workspace, waba, env)
+      return waba.access_token.presence if waba && !waba.primary?
+
+      first_present(waba&.access_token, workspace.access_token,
+                    env["WHATSAPP_ACCESS_TOKEN"], env["WHATSAPP_TOKEN"])
+    end
+
+    def self.resolve_waba_id(workspace, waba, env)
+      return waba.waba_id.presence if waba && !waba.primary?
+
+      first_present(waba&.waba_id, workspace.waba_id, env["WHATSAPP_WABA_ID"])
+    end
+
     def self.resolve_phone_number_id(workspace, phone_number, env = ENV)
       if phone_number && !phone_number.default_line?
         phone_number.meta_phone_number_id.presence
@@ -63,7 +94,9 @@ module Whatsapp
     # Where the token came from, for the settings UI ("configured from environment"
     # reads very differently from "stored on this workspace").
     def self.source_for(workspace)
-      return "workspace" if workspace.access_token.present?
+      # A token on the WABA row is still "stored here", not "from the
+      # environment" — that is the distinction Settings is drawing.
+      return "workspace" if workspace.access_token.present? || workspace.primary_waba&.access_token.present?
       # Only claim "environment" for the workspace that actually resolves it —
       # otherwise Settings tells an unconnected tenant it is configured.
       return "environment" if env_fallback?(workspace) && (ENV["WHATSAPP_ACCESS_TOKEN"].present? || ENV["WHATSAPP_TOKEN"].present?)

@@ -71,6 +71,40 @@ RSpec.describe WebhookProcessJob, "account-level events" do
     end
   end
 
+  # Routing moves to the asset graph, with the legacy workspaces column as the
+  # fallback for anything connected before it existed. Both fail closed.
+  describe "routing by the asset graph" do
+    it "resolves the workspace through its WABA row" do
+      # A workspace whose legacy column can't be what matched.
+      graph_workspace = create(:workspace, :live, waba_id: nil, phone_number_id: "PN999")
+      create(:waba, workspace: graph_workspace, waba_id: "WABA-GRAPH")
+
+      run(account_payload(field: "account_update", value: { "event" => "PARTNER_REMOVED" }, waba_id: "WABA-GRAPH"))
+
+      expect(graph_workspace.reload.connection_state).to eq("connection_lost")
+      expect(workspace.reload.connection_state).to eq("connected")
+    end
+
+    it "mirrors the lost connection onto the WABA row, so the graph never reads healthier than the truth" do
+      waba = create(:waba, workspace:, waba_id: "WABA-1")
+
+      run(account_payload(field: "account_update", value: { "event" => "ACCOUNT_DELETED" }))
+
+      expect(waba.reload).to have_attributes(connection_status: "connection_lost", token_verified_at: nil)
+      expect(waba.connection_error).to match(/deleted at Meta/)
+      # The token stays: reconnecting must not cost the customer their data.
+      expect(waba.access_token).to be_present
+    end
+
+    it "drops a WABA-level event whose id matches no row in either place" do
+      create(:waba, workspace:, waba_id: "WABA-1")
+
+      run(account_payload(field: "account_update", value: { "event" => "PARTNER_REMOVED" }, waba_id: "WABA-UNKNOWN"))
+
+      expect(workspace.reload.connection_state).to eq("connected")
+    end
+  end
+
   describe "phone_number_quality_update" do
     # Webhooks send bare digits; the Graph phone-numbers endpoint sends a
     # formatted number. Matching without normalising finds nothing.

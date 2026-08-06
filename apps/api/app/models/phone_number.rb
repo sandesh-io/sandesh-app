@@ -12,6 +12,11 @@ class PhoneNumber < ApplicationRecord
   PURPOSES = %w[shared personal campaign].freeze
 
   belongs_to :workspace
+  # Which WhatsApp Business Account this line hangs off — the node that holds
+  # the token it sends with. Optional: mock/demo workspaces and anything that
+  # never connected have no WABA row, and a line must never be blocked from
+  # existing by one.
+  belongs_to :waba, optional: true
   belongs_to :assigned_user, class_name: "User", optional: true
   # Restrict, not destroy: removing a line must never take customer threads or
   # message history with it. Workspace-level destroy is unaffected — it removes
@@ -34,6 +39,13 @@ class PhoneNumber < ApplicationRecord
   # other purpose is what makes demoting personal → shared actually hand the
   # line back to the router (Message#routed_owner_id checks purpose too).
   before_validation { self.assigned_user_id = nil unless purpose == "personal" }
+
+  # Every line on a connected workspace hangs off a WABA. Defaulted here — the
+  # one place every writer goes through (Settings, PhoneNumberSync, Embedded
+  # Signup, the default-line mirror) — rather than at each call site, where the
+  # one that got missed would leave a line resolving credentials by fallback.
+  # `||=`, so a line explicitly placed on a second WABA keeps it.
+  before_validation { self.waba_id ||= workspace&.primary_waba&.id }
 
   # Re-pointing a row at a different Meta number (test → real, go-live from
   # mock): windows earned on the old line — often simulated traffic — have no
