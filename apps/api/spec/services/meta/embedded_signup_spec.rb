@@ -87,6 +87,57 @@ RSpec.describe Meta::EmbeddedSignup do
     expect(ws.default_phone_number.meta_phone_number_id).to eq(phone_number_id)
   end
 
+  # Dual-write: the asset graph AND the legacy columns, which stay authoritative
+  # in this phase (docs/ASSET_GRAPH.md).
+  describe "the asset graph" do
+    before do
+      stub_exchange
+      stub_debug_token
+      stub_waba
+      stub_subscribe
+    end
+
+    it "records the business, the WABA and the token that belongs to it" do
+      run
+
+      waba = workspace.reload.primary_waba
+      expect(waba).to have_attributes(
+        waba_id: waba_id,
+        name: "Bright Coffee WABA",
+        access_token: "BISU-token",
+        token_source: "embedded_signup",
+        meta_system_user_id: "sysuser-9",
+        account_review_status: "APPROVED",
+        connection_status: "connected"
+      )
+      # Only set because the subscribed_apps call succeeded — without it Meta
+      # never delivers a webhook for this WABA.
+      expect(waba.subscribed_at).to be_present
+      expect(waba.meta_business).to have_attributes(meta_business_id: "biz-42", name: "Bright Coffee Pty Ltd")
+    end
+
+    it "points every line on the workspace at the new WABA" do
+      run
+
+      lines = workspace.reload.phone_numbers
+      expect(lines).to be_present
+      expect(lines.map(&:waba_id).uniq).to eq([ workspace.primary_waba.id ])
+    end
+
+    it "resolves the send token through the WABA" do
+      run
+
+      expect(workspace.reload.credentials.access_token).to eq("BISU-token")
+    end
+
+    it "reconnects onto the same WABA row rather than a second one" do
+      run
+      run
+
+      expect(workspace.reload.wabas.count).to eq(1)
+    end
+  end
+
   it "queues the initial sync" do
     stub_exchange
     stub_debug_token
@@ -157,6 +208,13 @@ RSpec.describe Meta::EmbeddedSignup do
       create(:workspace, waba_id: waba_id)
 
       expect(run.error).to match(/already connected to another/)
+    end
+
+    it "refuses a WABA another workspace holds in the asset graph" do
+      create(:waba, workspace: create(:workspace), waba_id: waba_id)
+
+      expect(run.error).to match(/already connected to another/)
+      expect(workspace.reload.access_token).to be_nil
     end
   end
 

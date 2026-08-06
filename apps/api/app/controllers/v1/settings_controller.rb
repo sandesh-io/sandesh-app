@@ -56,12 +56,51 @@ module V1
       end
 
       ws.save!
+      mirror_connection_to_primary_waba!(ws)
       render json: serialize(ws)
     rescue ActiveRecord::RecordNotUnique
       render json: { error: "That phone number ID is already connected to another workspace." }, status: :unprocessable_entity
     end
 
     private
+
+    # Settings edits the legacy workspace columns, but Whatsapp::Credentials
+    # reads the primary WABA row FIRST. Without this mirror, a token pasted here
+    # would be silently shadowed by the one Embedded Signup left on that row —
+    # the customer would fix their connection and keep sending with the dead
+    # credential. Dual-write, docs/ASSET_GRAPH.md step 2.
+    def mirror_connection_to_primary_waba!(ws)
+      # Only the fields this request actually touched. Rewriting the rest from
+      # the columns would blank a WABA's real token the moment someone toggled
+      # demo mode.
+      attributes = {}
+      if params.key?(:access_token)
+        attributes.merge!(
+          access_token: ws.access_token,
+          token_source: ws.token_source,
+          connection_status: ws.connection_status,
+          connected_at: ws.connected_at,
+          token_verified_at: ws.token_verified_at
+        )
+      end
+      meta_waba_id = ws.waba_id.presence if params.key?(:waba_id)
+      return if attributes.empty? && meta_waba_id.nil?
+
+      # Claimed by another tenant. The legacy column already allows this and
+      # fixing that is a separate job; what must not happen is stealing the row.
+      return if meta_waba_id && Waba.where(waba_id: meta_waba_id).where.not(workspace_id: ws.id).exists?
+
+      waba = ws.primary_waba
+      if waba.nil?
+        Waba.record_connection!(workspace: ws, waba_id: meta_waba_id, attributes: attributes) if meta_waba_id
+      else
+        # Re-pointing the primary slot, not adding a WABA — a hand-edited
+        # waba_id is the same connection being corrected. A genuine second WABA
+        # arrives through Embedded Signup, never through this form.
+        attributes[:waba_id] = meta_waba_id if meta_waba_id
+        waba.update!(attributes)
+      end
+    end
 
     def require_owner_for_connection_change!
       return unless CONNECTION_PARAMS.any? { |key| params.key?(key) }

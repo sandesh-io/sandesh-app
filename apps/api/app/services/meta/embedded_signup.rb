@@ -102,14 +102,58 @@ module Meta
         return "That WhatsApp number is already connected to another Sandesh workspace."
       end
 
-      if Workspace.where(waba_id: @waba_id).where.not(id: @workspace.id).exists?
+      if Workspace.where(waba_id: @waba_id).where.not(id: @workspace.id).exists? ||
+         Waba.where(waba_id: @waba_id).where.not(workspace_id: @workspace.id).exists?
         return "That WhatsApp Business Account is already connected to another Sandesh workspace."
       end
 
       nil
     end
 
+    # Dual-write: the asset-graph rows AND the legacy workspace columns, which
+    # are still authoritative (docs/ASSET_GRAPH.md step 2). The graph rows go
+    # first — the workspace save fires sync_default_phone_number, and that line
+    # has to find a primary WABA to hang off.
     def persist!(token:, system_user_id:, waba:)
+      ApplicationRecord.transaction do
+        record = persist_asset_graph!(token:, system_user_id:, waba:)
+        persist_legacy_columns!(token:, system_user_id:, waba:)
+        # Lines that already existed (default row, earlier syncs) predate the
+        # WABA row, so PhoneNumber's before_validation default never saw it.
+        @workspace.phone_numbers.where(waba_id: nil).update_all(waba_id: record.id, updated_at: Time.current) if record
+      end
+    end
+
+    def persist_asset_graph!(token:, system_user_id:, waba:)
+      business = MetaBusiness.record!(
+        workspace: @workspace,
+        meta_business_id: waba.dig("owner_business_info", "id"),
+        name: waba.dig("owner_business_info", "name").presence || waba["name"].presence
+      )
+
+      Waba.record_connection!(
+        workspace: @workspace,
+        waba_id: @waba_id,
+        business: business,
+        attributes: {
+          name: waba["name"].presence,
+          access_token: token,
+          token_source: "embedded_signup",
+          meta_system_user_id: system_user_id.presence,
+          account_review_status: waba["account_review_status"].presence,
+          currency: waba["currency"].presence,
+          timezone_id: waba["timezone_id"].presence,
+          connection_status: "connected",
+          connected_at: Time.current,
+          token_verified_at: Time.current,
+          # The subscribed_apps call above is the only thing that makes Meta
+          # deliver a webhook for this WABA; we are only here because it worked.
+          subscribed_at: Time.current
+        }
+      )
+    end
+
+    def persist_legacy_columns!(token:, system_user_id:, waba:)
       @workspace.update!(
         access_token: token,
         waba_id: @waba_id,
