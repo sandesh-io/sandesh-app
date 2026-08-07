@@ -42,6 +42,12 @@ class CampaignSendJob < ApplicationJob
     # The line pinned at dispatch; resolve live for campaigns launched before
     # pinning existed.
     line = campaign.phone_number || campaign.workspace.campaign_phone_number
+    # Same kill-switch shape again: the sending line was retired mid-blast, so
+    # Meta would refuse every remaining message on it. Stop quietly and leave
+    # the campaign visibly frozen in "sending" rather than recording a run of
+    # identical failures against a number nobody is using any more.
+    return unless line&.sendable?
+
     result = Whatsapp::Client.for(line).send_template(
       contact:, template:, values: campaign.variable_values
     )

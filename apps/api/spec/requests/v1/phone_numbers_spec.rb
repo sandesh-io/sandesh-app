@@ -168,17 +168,50 @@ RSpec.describe "V1::PhoneNumbers" do
       expect(default.reload).to be_persisted
     end
 
-    it "refuses a line that still holds conversations" do
-      line = create(:phone_number, workspace:)
-      workspace.conversations.create!(contact: create(:contact, workspace:), phone_number: line)
+    # The core of sub-phase B: a Meta-side removal must never take the
+    # customer's record of what was said with it.
+    it "retires a line that holds conversations and keeps every thread" do
+      line = create(:phone_number, workspace:, registered_at: 1.day.ago)
+      contact = create(:contact, workspace:)
+      convo = workspace.conversations.create!(contact:, phone_number: line)
+      message = workspace.messages.create!(contact:, phone_number: line, direction: "outbound", body: "Hi", status: "sent")
 
       delete "/v1/phone_numbers/#{line.id}", headers: auth_headers(owner)
 
-      expect(response).to have_http_status(:unprocessable_entity)
-      expect(line.reload).to be_persisted
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["deactivated_at"]).to be_present
+      expect(line.reload).to be_deactivated
+      expect(line).not_to be_sendable
+      expect(Conversation.exists?(convo.id)).to be(true)
+      expect(Message.exists?(message.id)).to be(true)
     end
 
-    it "removes an empty extra line" do
+    it "retires a registered line even with no traffic on it — it is a real asset at Meta" do
+      line = create(:phone_number, workspace:, registered_at: 1.day.ago)
+
+      delete "/v1/phone_numbers/#{line.id}", headers: auth_headers(owner)
+
+      expect(response).to have_http_status(:ok)
+      expect(line.reload).to be_deactivated
+    end
+
+    # A retired line must not keep the campaign slot — the customer is usually
+    # removing it precisely to designate a replacement.
+    it "frees the campaign slot when the campaign line is retired" do
+      line = create(:phone_number, workspace:, purpose: "campaign", registered_at: 1.day.ago)
+
+      delete "/v1/phone_numbers/#{line.id}", headers: auth_headers(owner)
+
+      expect(response).to have_http_status(:ok)
+      expect(line.reload.purpose).to eq("shared")
+      expect(workspace.reload.campaign_phone_number).to eq(workspace.default_phone_number)
+
+      post "/v1/phone_numbers", params: { meta_phone_number_id: "555123", purpose: "campaign" },
+           headers: auth_headers(owner), as: :json
+      expect(response).to have_http_status(:created)
+    end
+
+    it "deletes an unregistered line with no history — a typo row leaves nothing behind" do
       line = create(:phone_number, workspace:)
 
       delete "/v1/phone_numbers/#{line.id}", headers: auth_headers(owner)

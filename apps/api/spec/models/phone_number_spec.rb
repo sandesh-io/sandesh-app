@@ -77,6 +77,56 @@ RSpec.describe PhoneNumber do
     end
   end
 
+  describe "retirement" do
+    it "keeps the row, its threads and its messages — removal is not deletion" do
+      line = create(:phone_number, workspace:)
+      contact = create(:contact, workspace:)
+      convo = workspace.conversations.create!(contact:, phone_number: line)
+      message = workspace.messages.create!(contact:, phone_number: line, direction: "outbound", body: "Hi", status: "sent")
+
+      expect(line.deactivate!).to be(true)
+
+      expect(line.reload).to be_deactivated
+      expect(line).not_to be_sendable
+      expect(convo.reload).to be_persisted
+      expect(message.reload).to be_persisted
+    end
+
+    it "refuses the default line — it mirrors the workspace connection" do
+      default = workspace.default_phone_number
+
+      expect(default.deactivate!).to be(false)
+      expect(default.reload).not_to be_deactivated
+    end
+
+    it "is idempotent" do
+      line = create(:phone_number, workspace:)
+      line.deactivate!
+      first = line.reload.deactivated_at
+
+      expect(line.deactivate!).to be(true)
+      expect(line.reload.deactivated_at).to eq(first)
+    end
+
+    it "frees the campaign slot so a replacement line can take it" do
+      retired = create(:phone_number, workspace:, purpose: "campaign")
+
+      retired.deactivate!
+
+      expect(retired.reload.purpose).to eq("shared")
+      expect(create(:phone_number, workspace:, purpose: "campaign")).to be_persisted
+    end
+
+    it "drops out of the active scope but stays in the workspace's list" do
+      line = create(:phone_number, workspace:)
+
+      line.deactivate!
+
+      expect(workspace.phone_numbers.active).not_to include(line)
+      expect(workspace.phone_numbers).to include(line)
+    end
+  end
+
   describe "invariants from review" do
     it "requires a Meta id on every non-default line — no silent sends through the default number" do
       line = workspace.phone_numbers.build(meta_phone_number_id: nil)

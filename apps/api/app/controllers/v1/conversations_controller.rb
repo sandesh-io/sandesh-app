@@ -1,5 +1,10 @@
 module V1
   class ConversationsController < ApplicationController
+    # A retired line keeps its threads — they are the customer's record of what
+    # was said — but Meta has deregistered the number, so nothing new leaves on
+    # it. The thread stays open and readable; only sending is closed.
+    RETIRED_LINE_ERROR = "This line has been removed. Reply from a line that's still connected.".freeze
+
     # GET /v1/conversations?filter=all|mine|unassigned|open|resolved&q=&phone_number_id=
     def index
       # The line filter narrows the whole surface — list AND tab counts — so the
@@ -65,6 +70,7 @@ module V1
       contact = convo.contact
       # Gate on THIS thread's window: Meta runs the 24h timer per (business
       # number, customer) pair, so the conversation — not the contact — owns it.
+      return render json: { error: RETIRED_LINE_ERROR }, status: :unprocessable_entity unless convo.phone_number.sendable?
       unless convo.window_open?
         return render json: { error: "24-hour window is closed. Send an approved template instead." }, status: :unprocessable_entity
       end
@@ -86,6 +92,7 @@ module V1
     def send_template
       convo = find_convo
       contact = convo.contact
+      return render json: { error: RETIRED_LINE_ERROR }, status: :unprocessable_entity unless convo.phone_number.sendable?
       unless contact.opt_in_status == "opted_in"
         return render json: { error: "This contact hasn't opted in — record consent first." }, status: :unprocessable_entity
       end

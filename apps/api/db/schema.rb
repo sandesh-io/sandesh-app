@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_08_07_120000) do
+ActiveRecord::Schema[8.1].define(version: 2026_08_07_130000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -405,6 +405,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_08_07_120000) do
     t.bigint "assigned_user_id"
     t.string "code_verification_status"
     t.datetime "created_at", null: false
+    t.datetime "deactivated_at"
     t.string "display_name"
     t.string "display_phone_number"
     t.string "messaging_tier"
