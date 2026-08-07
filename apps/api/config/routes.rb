@@ -30,6 +30,12 @@ Rails.application.routes.draw do
     post "connection/simulate", to: "connection#simulate"
     resources :phone_numbers, only: %i[index create update destroy] do
       collection { post :sync }
+      # Meta's ownership check for a line added after Embedded Signup. Strictly
+      # ordered — request, then verify (which chains registration).
+      member do
+        post :request_code
+        post :verify_code
+      end
     end
 
     resources :contacts, only: %i[index show create update destroy] do
