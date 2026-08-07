@@ -59,6 +59,26 @@ module Whatsapp
 
     def self.call(workspace) = new(workspace).call
 
+    # Does this Meta::Graph failure mean the token is finished, or just that the
+    # call didn't work? Public because the manual Verify button asks the same
+    # question about a different endpoint, and two implementations of "is this a
+    # connection loss" would eventually disagree — one flipping a status the
+    # other left alone.
+    def self.token_failure?(result)
+      return false if result.ok?
+
+      TOKEN_ERRORS.include?(result.error_code.to_i) ||
+        (result.error_code.nil? && result.error.to_s.match?(TOKEN_ERROR_TEXT))
+    end
+
+    # Meta's own words plus what the customer can do about them. Shared for the
+    # same reason as the test above: the copy a customer reads should not depend
+    # on which of the two paths noticed.
+    def self.token_loss_copy(detail)
+      "Meta rejected this connection: #{detail.to_s.strip.presence || 'access denied'}. " \
+      "Reconnect WhatsApp in Settings."
+    end
+
     def initialize(workspace)
       @workspace = workspace
     end
@@ -136,19 +156,9 @@ module Whatsapp
       res = Meta::Graph.get(target.waba_id, { fields: "id" }, token: target.token)
       return nil if res.ok?
 
-      return [ :lost, token_loss_copy(res.error) ] if token_failure?(res)
+      return [ :lost, self.class.token_loss_copy(res.error) ] if self.class.token_failure?(res)
 
       [ :unknown, res.error ]
-    end
-
-    def token_failure?(res)
-      TOKEN_ERRORS.include?(res.error_code.to_i) ||
-        (res.error_code.nil? && res.error.to_s.match?(TOKEN_ERROR_TEXT))
-    end
-
-    def token_loss_copy(detail)
-      "Meta rejected this connection: #{detail.to_s.strip.presence || 'access denied'}. " \
-      "Reconnect WhatsApp in Settings."
     end
 
     def record_loss(target, reason)
