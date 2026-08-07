@@ -144,7 +144,7 @@ export default function DashboardPage() {
             <dl className="space-y-3.5 text-sm">
               <div className="flex items-center justify-between">
                 <dt className="text-ink-secondary">Quality rating</dt>
-                <dd><Badge variant={data.quality_rating === "GREEN" ? "success" : data.quality_rating === "YELLOW" ? "warning" : "danger"}>● {data.quality_rating}</Badge></dd>
+                <dd><Badge variant={data.quality_rating === "GREEN" ? "success" : data.quality_rating === "YELLOW" ? "warning" : data.quality_rating === "RED" ? "danger" : "default"}>● {data.quality_rating}</Badge></dd>
               </div>
               <div className="flex items-center justify-between"><dt className="text-ink-secondary">Opted-in contacts</dt><dd className="tabular font-mono text-xs font-medium">{data.opted_in} / {data.contacts}</dd></div>
               <div className="flex items-center justify-between"><dt className="text-ink-secondary">Approved templates</dt><dd className="tabular font-mono text-xs font-medium">{data.approved_templates}</dd></div>

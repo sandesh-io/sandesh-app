@@ -64,6 +64,24 @@ class Workspace < ApplicationRecord
   # workspace can never claim "live" while silently sending through the mock.
   def live? = !force_mock? && credentials.configured?
 
+  # Meta rates quality PER LINE; there is no account-level rating to read. The
+  # `quality_rating` column is a leftover from the single-number era and is now
+  # written by nothing the customer sees, so the card derives the account view
+  # from the lines instead — worst rating wins, because the worst line is the
+  # one that gets templates paused and numbers restricted.
+  #
+  # Only REGISTERED lines count: an unregistered number cannot send, so its
+  # rating describes nothing the customer is currently doing. No registered
+  # lines, or none Meta has rated yet, is honestly "UNKNOWN".
+  QUALITY_ORDER = %w[RED YELLOW GREEN].freeze
+
+  def derived_quality_rating
+    rated = phone_numbers.filter_map do |number|
+      number.quality_rating if number.registered_at.present? && QUALITY_ORDER.include?(number.quality_rating)
+    end
+    rated.min_by { |rating| QUALITY_ORDER.index(rating) } || "UNKNOWN"
+  end
+
   def credentials = Whatsapp::Credentials.for(self)
 
   # How far this workspace got through connecting — the onboarding lifecycle,

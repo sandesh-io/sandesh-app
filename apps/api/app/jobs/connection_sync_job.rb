@@ -21,6 +21,8 @@ class ConnectionSyncJob < ApplicationJob
     problems.concat(register_numbers(workspace))
     problems.concat(sync_templates(workspace))
     problems.concat(sync_business_profile(workspace))
+    problems.concat(sync_verification(workspace))
+    problems.concat(sync_messaging_tier(workspace))
 
     workspace.update!(
       token_verified_at: Time.current,
@@ -66,6 +68,64 @@ class ConnectionSyncJob < ApplicationJob
     []
   end
 
+  # Business verification, read off the WABA node as `business_verification_status`
+  # (field name and its ten values verified against Meta's live WhatsApp
+  # Business Account reference on 2026-08-07).
+  #
+  # Deliberately NOT inferred from account_review_status: that is Meta's policy
+  # review of the WABA, a different axis with a different failure. Telling a
+  # customer they are a verified business because Meta merely hasn't banned them
+  # is the kind of wrong that only surfaces when they try to raise their limit.
+  def sync_verification(workspace)
+    waba_id = workspace.credentials.waba_id.presence or return []
+
+    res = Meta::Graph.get(waba_id, { fields: "business_verification_status" },
+                          token: workspace.credentials.access_token)
+    return [ "Business verification: #{res.error}" ] unless res.ok?
+
+    status = MetaBusiness.normalize_verification(res.body["business_verification_status"])
+    return [] if status.nil? # a value we don't model — keep the answer we had
+
+    business = workspace.primary_waba&.meta_business || workspace.meta_businesses.first
+    return [] if business.nil? # nothing in the graph to hang it off yet
+
+    business.verification_status = status
+    business.verified_at ||= Time.current if status == "verified"
+    business.save!
+    []
+  end
+
+  # The account's daily conversation tier. `business_capability_update` is the
+  # authoritative source (push, no field-name risk), so this read only fills the
+  # gap for a WABA that connected before we were subscribed to its webhooks —
+  # hence the capability_updated_at guard. A Graph read must never overwrite a
+  # tier Meta pushed us.
+  #
+  # Its own request, not merged into the one above, on purpose: an unrecognised
+  # name in `fields=` fails the WHOLE call with error 100, and Meta's own docs
+  # disagree about whether this field exists on the WABA node. Isolated, a wrong
+  # guess costs the tier and nothing else.
+  def sync_messaging_tier(workspace)
+    waba = workspace.primary_waba
+    return [] if waba.nil? || waba.capability_updated_at.present?
+
+    res = Meta::Graph.get(waba.waba_id, { fields: "whatsapp_business_manager_messaging_limit" },
+                          token: workspace.credentials.access_token)
+    # Not surfaced to the customer: the tier is a nice-to-have the webhook will
+    # deliver anyway, and the field is not present on every API version.
+    unless res.ok?
+      Rails.logger.info("ConnectionSyncJob: messaging tier unavailable for WABA #{waba.waba_id} (#{res.error})")
+      return []
+    end
+
+    tier = res.body["whatsapp_business_manager_messaging_limit"].to_s.strip.upcase.presence
+    # capability_updated_at is left NULL deliberately: it anchors the WEBHOOK's
+    # ordering, and stamping our read time into it would make the next push look
+    # stale and get dropped.
+    waba.update!(messaging_tier: tier) if tier
+    []
+  end
+
   # Simulated connection (Meta::MockEmbeddedSignup) or a workspace pinned to
   # mock: there is nothing at Meta to read. Mark the fabricated line usable so
   # the connected dashboard, the inbox line filter and campaign dispatch all
@@ -79,6 +139,11 @@ class ConnectionSyncJob < ApplicationJob
       name_status: "APPROVED",
       updated_at: Time.current
     )
+    # A faithful simulation, not a flattering one: a freshly connected account
+    # that nobody has verified sits at Meta's entry tier. Showing "verified" here
+    # would train the customer to expect a limit they don't have.
+    workspace.primary_waba&.update!(messaging_tier: "TIER_250")
+    workspace.meta_businesses.each { |b| b.update!(verification_status: "not_verified") if b.verification_status == "unknown" }
     workspace.update!(token_verified_at: Time.current, connection_error: nil)
   end
 end

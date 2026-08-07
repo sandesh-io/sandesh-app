@@ -8,7 +8,9 @@ module Admin
 
     # GET /admin/workspaces?page=1
     def index
-      scope = Workspace.order(created_at: :desc)
+      # phone_numbers preloaded because quality is derived from the lines now —
+      # without it this page is 50 extra queries.
+      scope = Workspace.includes(:phone_numbers).order(created_at: :desc)
       total = scope.count
       page = [ params[:page].to_i, 1 ].max
       workspaces = scope.limit(PER_PAGE).offset((page - 1) * PER_PAGE).to_a
@@ -25,7 +27,7 @@ module Admin
             name: w.name,
             live: w.live?,
             mode: w.mode,
-            quality_rating: w.quality_rating,
+            quality_rating: w.derived_quality_rating,
             suspended: w.suspended?,
             users: user_counts.fetch(w.id, 0),
             contacts: contact_counts.fetch(w.id, 0),
@@ -97,7 +99,7 @@ module Admin
         live: w.live?,
         mode: w.mode,
         force_mock: w.force_mock?,
-        quality_rating: w.quality_rating,
+        quality_rating: w.derived_quality_rating,
         suspended: w.suspended?,
         suspended_at: w.suspended_at,
         created_at: w.created_at,
