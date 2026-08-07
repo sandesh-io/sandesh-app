@@ -20,6 +20,9 @@ module Connections
         # dropped — the common, quiet case.
         connected_at: workspace.connected_at,
         reconnected_at: workspace.reconnected_at,
+        # Set only by a deliberate disconnect, so the UI can say "you turned
+        # this off" rather than showing a failure the customer didn't have.
+        disconnected_at: workspace.disconnected_at,
         connection_error: workspace.connection_error,
         token_verified_at: workspace.token_verified_at,
 

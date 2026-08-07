@@ -34,6 +34,7 @@ module Meta
 
       def get(path, params = {}, token: nil) = new(token:).get(path, params)
       def post(path, params = {}, token: nil) = new(token:).post(path, params)
+      def delete(path, params = {}, token: nil) = new(token:).delete(path, params)
     end
 
     def initialize(token: nil)
@@ -52,6 +53,14 @@ module Meta
       req["Content-Type"] = "application/json"
       req.body = params.to_json
       request(req, uri)
+    end
+
+    # Graph takes DELETE parameters in the query string, not a body — the one
+    # caller today is `DELETE /{waba-id}/subscribed_apps`, which takes none.
+    def delete(path, params = {})
+      uri = build_uri(path)
+      uri.query = URI.encode_www_form(params) if params.any?
+      request(Net::HTTP::Delete.new(uri), uri)
     end
 
     private

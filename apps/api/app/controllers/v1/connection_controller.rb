@@ -2,7 +2,7 @@ module V1
   # The workspace's link to the WhatsApp Business Platform: how it gets made
   # (Embedded Signup), and how the UI checks it still works.
   class ConnectionController < ApplicationController
-    before_action :require_owner!, only: %i[embedded_signup simulate]
+    before_action :require_owner!, only: %i[embedded_signup simulate disconnect]
 
     # GET /v1/connection — what the onboarding gate and the connection card
     # need, without pulling the whole Settings payload.
@@ -45,6 +45,20 @@ module V1
       else
         render json: { ok: false, detail: result.detail, token_expired: result.token_expired }
       end
+    end
+
+    # DELETE /v1/connection — "Disconnect WhatsApp". Owner-only and deliberate:
+    # Meta stops delivering webhooks, the token is cleared, and every contact,
+    # thread and template stays exactly where it is.
+    def disconnect
+      result = Connections::Disconnect.call(current_workspace)
+      unless result.ok?
+        return render json: { error: result.error }.merge(Connections::Serializer.call(current_workspace.reload)),
+                      status: :unprocessable_entity
+      end
+
+      render json: Connections::Serializer.call(current_workspace.reload)
+                     .merge(meta_unsubscribed: result.meta_unsubscribed)
     end
 
     private

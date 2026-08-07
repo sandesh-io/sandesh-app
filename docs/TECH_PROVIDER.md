@@ -143,6 +143,28 @@ webhook. Any of them flips `connection_status` to `connection_lost` and notifies
 the owner; **credentials stay on the row**, so reconnecting never costs the
 customer their contacts, conversations or templates.
 
+### Customer-initiated disconnect
+
+The deliberate counterpart to a loss. `DELETE /v1/connection` (owner-only) runs
+[`Connections::Disconnect`](../apps/api/app/services/connections/disconnect.rb):
+`DELETE /{waba-id}/subscribed_apps` so Meta stops delivering webhooks for an
+account we no longer serve, then the token is cleared and
+`connection_status` becomes `disconnected`.
+
+- **Data is kept.** Contacts, threads, templates, messages and lines all stay.
+  Disconnecting is "stop sending on my behalf", not "delete my account" — that
+  is a separate request with its own flow. The WABA and phone ids stay too, so
+  reconnecting lands on the same rows rather than creating a second WABA.
+- **Meta's answer is reported, not enforced.** The usual reason to press
+  Disconnect is a connection that is already broken, so the local disconnect
+  always happens even if the unsubscribe fails; the response carries
+  `meta_unsubscribed`.
+- `disconnected` is **not** `connection_lost`. One is a decision and needs no
+  alarm, the other is a failure that does. Nothing lifts `disconnected` except
+  connecting again — the health probe and `Workspace#connection_restored!` only
+  ever clear `connection_lost`, so a stale probe cannot undo the customer's
+  choice.
+
 ### Proactive detection
 
 All three signals above are *reactive*: each needs the customer to already be
