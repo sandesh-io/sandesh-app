@@ -125,6 +125,20 @@ class Workspace < ApplicationRecord
                           token_verified_at: nil)
   end
 
+  # The other half of connection_lost!: a token that answers Meta again proves
+  # the connection recovered, and leaving the alarm up after that is a lie the
+  # customer has to clear by hand. Deliberately narrow — it only ever lifts
+  # `connection_lost`, so it can never resurrect a workspace the customer
+  # disconnected on purpose or one that never connected at all.
+  def connection_restored!
+    was_lost = connection_status == "connection_lost"
+    update!(token_verified_at: Time.current,
+            connection_status: was_lost ? "connected" : connection_status,
+            connection_error: was_lost ? nil : connection_error)
+    primary_waba&.connection_restored! if was_lost
+    was_lost
+  end
+
   # Six digits, generated once and kept: Meta asks for the same PIN again to
   # re-register a number or migrate it between WABAs.
   def two_step_pin!
