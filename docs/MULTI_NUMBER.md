@@ -39,6 +39,38 @@ A main number can still exist under Design A — as a **front desk**: it takes c
 6. A new thread inherits the contact's window anchor **only while the workspace is single-number** — with more lines the contact anchor may carry another line's window.
 7. Sync-from-Meta (`Whatsapp::PhoneNumberSync`) is gated on the workspace's **own credential columns**, never the ENV fallback — in a shared-ENV install every workspace resolves the same WABA, and the first mover would otherwise claim (and receive webhooks for) another tenant's lines. It adopts the workspace's own ENV-era default row instead of duplicating its active number, and never steals a meta id already claimed elsewhere.
 
+## Adding a line after onboarding — request → verify → register
+
+Embedded Signup verifies the **first** number. Every number added afterwards goes
+through Meta's own OTP flow, driven by `Whatsapp::NumberVerification`:
+
+1. `POST /v1/phone_numbers/:id/request_code` → `POST /{phone-number-id}/request_code`
+   (`code_method: SMS|VOICE`, `language`, default `en_US`). Stamps
+   `verification_requested_at` + `verification_code_method`.
+2. `POST /v1/phone_numbers/:id/verify_code` → `POST /{phone-number-id}/verify_code`
+   (`code`). On success, writes `code_verification_status = VERIFIED` **and
+   immediately chains** `Whatsapp::NumberRegistration`.
+
+The chaining is the point. **Verification proves ownership; registration is what
+makes the line able to send.** A number can be verified at Meta, mirrored into
+`phone_numbers`, carry a display number and a quality rating, and still send
+nothing until `POST /{id}/register` returns ok — so the two are never reported
+separately, and a registration failure is returned as the verify step's failure.
+`code_verification_status` and `registered_at` ship as distinct fields for the
+same reason: the UI must be able to say "verified, not yet sendable".
+
+Ordering is enforced locally, not left to Meta: `verify_code` refuses a line with
+no `verification_requested_at`, because Meta's error for that case reads like a
+wrong code and sends the customer hunting for a text that was never sent.
+
+`133005` (PIN mismatch) stays actionable copy, never a retry — the customer
+already turned two-step verification on in WhatsApp Manager and no server-side
+retry can clear it.
+
+Mock workspaces walk the identical path with no network (`MOCK_CODE`,
+`Whatsapp::MockClient` posture) — including the wrong-code branch, so the failure
+path is exercised before a customer finds it.
+
 ## Capacity reality (from RESEARCH.md)
 
 2 numbers until business verification, 20 after. Per-member numbers are a post-verification capability for teams ≤20; past that a second WABA is required and the template library fragments — treat >20 as out of scope.

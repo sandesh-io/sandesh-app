@@ -188,6 +188,98 @@ RSpec.describe "V1::PhoneNumbers" do
     end
   end
 
+  describe "POST /v1/phone_numbers/:id/request_code" do
+    it "is owner-only — a member cannot start verifying a line" do
+      line = create(:phone_number, workspace:)
+
+      post "/v1/phone_numbers/#{line.id}/request_code", params: { code_method: "SMS" },
+           headers: auth_headers(member), as: :json
+
+      expect(response).to have_http_status(:forbidden)
+      expect(line.reload.verification_requested_at).to be_nil
+    end
+
+    it "404s another tenant's line" do
+      foreign = create(:phone_number)
+
+      post "/v1/phone_numbers/#{foreign.id}/request_code", params: { code_method: "SMS" },
+           headers: auth_headers(owner), as: :json
+
+      expect(response).to have_http_status(:not_found)
+      expect(foreign.reload.verification_requested_at).to be_nil
+    end
+
+    it "records the request and returns the line's verification state" do
+      line = create(:phone_number, workspace:)
+
+      post "/v1/phone_numbers/#{line.id}/request_code", params: { code_method: "sms" },
+           headers: auth_headers(owner), as: :json
+
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to include(
+        "id" => line.id,
+        "verification_code_method" => "SMS",
+        "simulated" => true
+      )
+      expect(response.parsed_body["verification_requested_at"]).to be_present
+    end
+
+    it "422s an unsupported delivery method" do
+      line = create(:phone_number, workspace:)
+
+      post "/v1/phone_numbers/#{line.id}/request_code", params: { code_method: "telegram" },
+           headers: auth_headers(owner), as: :json
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to match(/SMS or voice/)
+    end
+  end
+
+  describe "POST /v1/phone_numbers/:id/verify_code" do
+    let(:line) { create(:phone_number, workspace:) }
+
+    it "is owner-only" do
+      line.update!(verification_requested_at: Time.current)
+
+      post "/v1/phone_numbers/#{line.id}/verify_code", params: { code: Whatsapp::NumberVerification::MOCK_CODE },
+           headers: auth_headers(member), as: :json
+
+      expect(response).to have_http_status(:forbidden)
+      expect(line.reload.registered_at).to be_nil
+    end
+
+    it "verifies, registers, and reports both facts separately" do
+      line.update!(verification_requested_at: Time.current, verification_code_method: "SMS")
+
+      post "/v1/phone_numbers/#{line.id}/verify_code", params: { code: Whatsapp::NumberVerification::MOCK_CODE },
+           headers: auth_headers(owner), as: :json
+
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to include("code_verification_status" => "VERIFIED", "meta_status" => "CONNECTED")
+      expect(response.parsed_body["registered_at"]).to be_present
+    end
+
+    # The error path still redraws the card: a failure usually moved something.
+    it "422s a wrong code and still returns the line's state" do
+      line.update!(verification_requested_at: Time.current)
+
+      post "/v1/phone_numbers/#{line.id}/verify_code", params: { code: "000000" },
+           headers: auth_headers(owner), as: :json
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to include("id" => line.id, "registered_at" => nil)
+      expect(response.parsed_body["error"]).to be_present
+    end
+
+    it "422s a code for a line nobody requested one for" do
+      post "/v1/phone_numbers/#{line.id}/verify_code", params: { code: Whatsapp::NumberVerification::MOCK_CODE },
+           headers: auth_headers(owner), as: :json
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to match(/Request a verification code/)
+    end
+  end
+
   describe "POST /v1/phone_numbers/sync" do
     it "422s on a mock workspace — there is no WABA to mirror" do
       post "/v1/phone_numbers/sync", headers: auth_headers(owner)

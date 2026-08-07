@@ -65,7 +65,38 @@ module V1
       end
     end
 
+    # POST /v1/phone_numbers/:id/request_code — ask Meta to send this line an
+    # OTP. Step one of two; nothing about the line changes until verify.
+    def request_code
+      number = current_workspace.phone_numbers.find(params[:id])
+      result = Whatsapp::NumberVerification.request_code(number, code_method: params[:code_method], language: params[:language])
+      render_verification(result, number)
+    end
+
+    # POST /v1/phone_numbers/:id/verify_code — hand Meta the code, then register
+    # the line on the Cloud API. Both halves are the service's job: a response
+    # that said "verified" over an unregistered line would describe a number
+    # that still cannot send a single message.
+    def verify_code
+      number = current_workspace.phone_numbers.find(params[:id])
+      result = Whatsapp::NumberVerification.verify_code(number, code: params[:code])
+      render_verification(result, number)
+    end
+
     private
+
+    # The line's own state ships with the error too — the failure usually
+    # changed something (a code was requested, or verification landed and only
+    # registration failed), and the card has to redraw from fact, not guesswork.
+    def render_verification(result, number)
+      payload = serialize(number.reload, current_workspace.conversations.where(phone_number: number).count)
+                  .merge(simulated: result.simulated)
+      if result.ok?
+        render json: payload
+      else
+        render json: { error: result.error }.merge(payload), status: :unprocessable_entity
+      end
+    end
 
     # Two distinct unique indexes can fire here; the copy must say which rule bit.
     def render_not_unique(error)
@@ -100,6 +131,16 @@ module V1
         quality_rating: number.quality_rating,
         assigned_user: number.assigned_user&.slice(:id, :name),
         default_line: default_id ? number.id == default_id : number.default_line?,
+        # The verification lifecycle, as three separate facts rather than one
+        # status string. `code_verification_status` is Meta's ownership verdict;
+        # `registered_at` is the Cloud API attachment that actually makes the
+        # line send. A line can hold the first without the second, and the UI
+        # has to be able to say so.
+        code_verification_status: number.code_verification_status,
+        verification_requested_at: number.verification_requested_at,
+        verification_code_method: number.verification_code_method,
+        registered_at: number.registered_at,
+        meta_status: number.meta_status,
         thread_count:,
         created_at: number.created_at
       }

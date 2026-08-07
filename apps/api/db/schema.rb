@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_08_07_102000) do
+ActiveRecord::Schema[8.1].define(version: 2026_08_07_120000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -415,6 +415,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_08_07_102000) do
     t.string "quality_rating"
     t.datetime "registered_at"
     t.datetime "updated_at", null: false
+    t.string "verification_code_method"
+    t.datetime "verification_requested_at"
     t.bigint "waba_id"
     t.bigint "workspace_id", null: false
     t.index ["assigned_user_id"], name: "index_phone_numbers_on_assigned_user_id"
@@ -423,6 +425,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_08_07_102000) do
     t.index ["workspace_id"], name: "index_phone_numbers_on_workspace_id"
     t.index ["workspace_id"], name: "index_phone_numbers_one_campaign_line", unique: true, where: "((purpose)::text = 'campaign'::text)"
     t.check_constraint "purpose::text = ANY (ARRAY['shared'::character varying, 'personal'::character varying, 'campaign'::character varying]::text[])", name: "phone_numbers_purpose_check"
+    t.check_constraint "verification_code_method IS NULL OR (verification_code_method::text = ANY (ARRAY['SMS'::character varying, 'VOICE'::character varying]::text[]))", name: "phone_numbers_verification_code_method_check"
   end
 
   create_table "segments", force: :cascade do |t|
