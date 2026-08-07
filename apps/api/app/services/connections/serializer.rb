@@ -15,7 +15,11 @@ module Connections
         connection_status: workspace.connection_status,
         needs_onboarding: workspace.needs_onboarding?,
         token_source: workspace.token_source,
+        # Two dates, two questions: when this account first connected, and when
+        # it last came back after a loss. nil reconnected_at means it never
+        # dropped — the common, quiet case.
         connected_at: workspace.connected_at,
+        reconnected_at: workspace.reconnected_at,
         connection_error: workspace.connection_error,
         token_verified_at: workspace.token_verified_at,
 

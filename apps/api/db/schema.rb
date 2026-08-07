@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_08_07_150000) do
+ActiveRecord::Schema[8.1].define(version: 2026_08_07_160000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -475,6 +475,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_08_07_150000) do
     t.string "meta_system_user_id"
     t.string "name"
     t.boolean "primary", default: true, null: false
+    t.datetime "reconnected_at"
     t.datetime "subscribed_at"
     t.string "timezone_id"
     t.datetime "token_checked_at"
@@ -522,6 +523,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_08_07_150000) do
     t.string "name", null: false
     t.string "phone_number_id"
     t.string "quality_rating", default: "GREEN", null: false
+    t.datetime "reconnected_at"
     t.datetime "suspended_at"
     t.string "token_source", default: "manual", null: false
     t.datetime "token_verified_at"

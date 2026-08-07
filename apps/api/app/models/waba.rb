@@ -112,9 +112,20 @@ class Waba < ApplicationRecord
     # method only ever runs on a successful connect, so the last failure's
     # message is stale by definition.
     record.connection_error = nil
+    stamp_connection(record)
     record.save!
     record
   end
+
+  # A reconnect is a recovery, not a new customer. Overwriting connected_at
+  # would destroy the only record of when this account first connected — and
+  # it would be destroyed by the act of recovering from a revoked token, which
+  # is precisely when nobody is looking at it.
+  def self.stamp_connection(record)
+    record.reconnected_at = Time.current if record.connected_at.present?
+    record.connected_at ||= Time.current
+  end
+  private_class_method :stamp_connection
 
   private
 

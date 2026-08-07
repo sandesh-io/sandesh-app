@@ -35,6 +35,11 @@ rescue ActiveRecord::PendingMigrationError => e
   abort e.to_s.strip
 end
 RSpec.configure do |config|
+  # travel_to / freeze_time. Anything that records "when did this happen" —
+  # connection dates, the 24h window, scheduled campaigns — can only be tested
+  # honestly if a spec can move the clock instead of sleeping.
+  config.include ActiveSupport::Testing::TimeHelpers
+
   # Remove this line if you're not using ActiveRecord or ActiveRecord fixtures
   config.fixture_paths = [
     Rails.root.join('spec/fixtures')
