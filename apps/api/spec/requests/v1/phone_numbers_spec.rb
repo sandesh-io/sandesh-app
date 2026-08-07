@@ -313,6 +313,60 @@ RSpec.describe "V1::PhoneNumbers" do
     end
   end
 
+  describe "the line's WhatsApp business profile" do
+    let(:line) { create(:phone_number, workspace:) }
+
+    it "is owner-only — it carries the business address and contact email" do
+      get "/v1/phone_numbers/#{line.id}/profile", headers: auth_headers(member)
+
+      expect(response).to have_http_status(:forbidden)
+    end
+
+    it "404s another tenant's line" do
+      foreign = create(:phone_number)
+
+      patch "/v1/phone_numbers/#{foreign.id}/profile", params: { about: "Mine now" },
+            headers: auth_headers(owner), as: :json
+
+      expect(response).to have_http_status(:not_found)
+      expect(foreign.reload.meta_business_profile).to eq({})
+    end
+
+    it "round-trips an edit and re-reads identical" do
+      patch "/v1/phone_numbers/#{line.id}/profile",
+            params: { about: "Fresh beans, daily.", websites: [ "https://brightcoffee.example" ] },
+            headers: auth_headers(owner), as: :json
+
+      expect(response).to have_http_status(:ok)
+      written = response.parsed_body["profile"]
+      expect(written).to include("about" => "Fresh beans, daily.")
+
+      get "/v1/phone_numbers/#{line.id}/profile", headers: auth_headers(owner)
+
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["profile"]).to eq(written)
+    end
+
+    # The collision the brief calls out: this is Meta's profile, NOT the free
+    # text the owner writes for the AI responder.
+    it "leaves the AI responder's business_profile untouched" do
+      workspace.update!(business_profile: "We roast our own beans.")
+
+      patch "/v1/phone_numbers/#{line.id}/profile", params: { about: "Fresh beans, daily." },
+            headers: auth_headers(owner), as: :json
+
+      expect(workspace.reload.business_profile).to eq("We roast our own beans.")
+    end
+
+    it "422s when there is nothing writable in the request" do
+      patch "/v1/phone_numbers/#{line.id}/profile", params: { profile_picture_url: "https://x.example/y.png" },
+            headers: auth_headers(owner), as: :json
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to match(/Nothing to update/)
+    end
+  end
+
   describe "POST /v1/phone_numbers/sync" do
     it "422s on a mock workspace — there is no WABA to mirror" do
       post "/v1/phone_numbers/sync", headers: auth_headers(owner)
