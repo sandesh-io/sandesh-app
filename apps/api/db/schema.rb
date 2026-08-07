@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_08_06_120000) do
+ActiveRecord::Schema[8.1].define(version: 2026_08_07_100000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -452,12 +452,16 @@ ActiveRecord::Schema[8.1].define(version: 2026_08_06_120000) do
 
   create_table "wabas", force: :cascade do |t|
     t.text "access_token"
+    t.datetime "account_review_at"
     t.string "account_review_status"
+    t.datetime "capability_updated_at"
     t.datetime "connected_at"
     t.text "connection_error"
     t.string "connection_status", default: "not_connected", null: false
     t.datetime "created_at", null: false
     t.string "currency"
+    t.integer "max_phone_numbers"
+    t.string "messaging_tier"
     t.bigint "meta_business_id"
     t.string "meta_system_user_id"
     t.string "name"

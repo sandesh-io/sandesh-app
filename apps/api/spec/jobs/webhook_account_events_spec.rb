@@ -7,8 +7,10 @@ RSpec.describe WebhookProcessJob, "account-level events" do
   let(:workspace) { create(:workspace, :live, waba_id: "WABA-1", phone_number_id: "PN123") }
   let!(:owner) { create(:user, workspace:, role: "owner") }
 
-  def account_payload(field:, value:, waba_id: "WABA-1")
-    { "entry" => [ { "id" => waba_id, "changes" => [ { "field" => field, "value" => value } ] } ] }
+  def account_payload(field:, value:, waba_id: "WABA-1", time: nil)
+    entry = { "id" => waba_id, "changes" => [ { "field" => field, "value" => value } ] }
+    entry["time"] = time.to_i if time
+    { "entry" => [ entry ] }
   end
 
   def run(payload)
@@ -130,6 +132,158 @@ RSpec.describe WebhookProcessJob, "account-level events" do
       }))
 
       expect(line.reload.messaging_tier).to eq("TIER_1K")
+    end
+  end
+
+  # Payload shapes taken from Meta's webhook reference for
+  # business_capability_update, verified 2026-08-07.
+  describe "business_capability_update" do
+    let!(:waba) { create(:waba, workspace:, waba_id: "WABA-1") }
+
+    it "records the portfolio tier and the phone-number allowance on the WABA row" do
+      run(account_payload(field: "business_capability_update", value: {
+        "max_daily_conversations_per_business" => "TIER_10K",
+        "max_phone_numbers_per_waba" => 25
+      }))
+
+      expect(waba.reload).to have_attributes(messaging_tier: "TIER_10K", max_phone_numbers: 25)
+    end
+
+    # Meta's own reference example ships the raw daily cap as an integer, and
+    # the deprecated key is an integer by definition. One column, one vocabulary.
+    it "normalises the deprecated integer cap into the TIER_* vocabulary" do
+      run(account_payload(field: "business_capability_update", value: {
+        "max_daily_conversation_per_phone" => 250,
+        "max_phone_numbers_per_business" => 2
+      }))
+
+      expect(waba.reload).to have_attributes(messaging_tier: "TIER_250", max_phone_numbers: 2)
+    end
+
+    it "treats -1 as unlimited" do
+      run(account_payload(field: "business_capability_update",
+                          value: { "max_daily_conversation_per_phone" => -1 }))
+
+      expect(waba.reload.messaging_tier).to eq("TIER_UNLIMITED")
+    end
+
+    it "ignores a cap it has no tier name for, rather than storing a bare number" do
+      run(account_payload(field: "business_capability_update",
+                          value: { "max_daily_conversations_per_business" => 7 }))
+
+      expect(waba.reload.messaging_tier).to be_nil
+    end
+
+    it "tells the owner when the limit actually moves, and stays quiet on the first sync" do
+      run(account_payload(field: "business_capability_update",
+                          value: { "max_daily_conversations_per_business" => "TIER_1K" }, time: 1.hour.ago))
+      expect(owner.notifications.count).to eq(0)
+
+      run(account_payload(field: "business_capability_update",
+                          value: { "max_daily_conversations_per_business" => "TIER_10K" }, time: 1.minute.ago))
+
+      expect(owner.notifications.last).to have_attributes(title: "Messaging limit updated")
+      expect(owner.notifications.last.body).to include("TIER_10K")
+    end
+
+    it "is idempotent — a redelivery of the same event changes nothing and says nothing" do
+      payload = account_payload(field: "business_capability_update",
+                                value: { "max_daily_conversations_per_business" => "TIER_2K" }, time: 1.minute.ago)
+      run(payload)
+      run(payload)
+
+      expect(waba.reload.messaging_tier).to eq("TIER_2K")
+      expect(owner.notifications.count).to eq(0)
+    end
+
+    # The out-of-order replay: receipts arrive late, and a stale redelivery must
+    # not downgrade a live account's tier under it.
+    it "refuses an older capability event that arrives after a newer one" do
+      run(account_payload(field: "business_capability_update",
+                          value: { "max_daily_conversations_per_business" => "TIER_100K" }, time: 5.minutes.ago))
+      run(account_payload(field: "business_capability_update",
+                          value: { "max_daily_conversations_per_business" => "TIER_250" }, time: 2.hours.ago))
+
+      expect(waba.reload.messaging_tier).to eq("TIER_100K")
+    end
+
+    # A downgrade is real news, not an error — the guard is on order, not direction.
+    it "applies a genuine downgrade that arrives in order" do
+      run(account_payload(field: "business_capability_update",
+                          value: { "max_daily_conversations_per_business" => "TIER_100K" }, time: 2.hours.ago))
+      run(account_payload(field: "business_capability_update",
+                          value: { "max_daily_conversations_per_business" => "TIER_250" }, time: 5.minutes.ago))
+
+      expect(waba.reload.messaging_tier).to eq("TIER_250")
+    end
+
+    it "drops the event for a workspace that has no WABA row to hold it" do
+      legacy = create(:workspace, :live, waba_id: "WABA-LEGACY", phone_number_id: "PN-LEGACY")
+
+      expect {
+        run(account_payload(field: "business_capability_update", waba_id: "WABA-LEGACY",
+                            value: { "max_daily_conversations_per_business" => "TIER_10K" }))
+      }.not_to raise_error
+
+      expect(legacy.reload.primary_waba).to be_nil
+    end
+  end
+
+  # Meta's policy review of the WABA. NOT business verification — different axis.
+  describe "account_review_update" do
+    let!(:waba) { create(:waba, workspace:, waba_id: "WABA-1") }
+
+    it "records the verdict on the WABA row and dual-writes the legacy column" do
+      run(account_payload(field: "account_review_update", value: { "decision" => "APPROVED" }))
+
+      expect(waba.reload.account_review_status).to eq("APPROVED")
+      expect(workspace.reload.account_review_status).to eq("APPROVED")
+    end
+
+    it "notifies the owner on a rejection — they have to act on it" do
+      run(account_payload(field: "account_review_update", value: { "decision" => "REJECTED" }))
+
+      expect(owner.notifications.last).to have_attributes(title: "WhatsApp account review")
+      expect(owner.notifications.last.body).to include("rejected")
+    end
+
+    it "stays quiet on approval" do
+      run(account_payload(field: "account_review_update", value: { "decision" => "APPROVED" }))
+
+      expect(owner.notifications.count).to eq(0)
+    end
+
+    it "ignores a verdict outside Meta's documented vocabulary" do
+      run(account_payload(field: "account_review_update", value: { "decision" => "SOMETHING_NEW" }))
+
+      expect(waba.reload.account_review_status).to be_nil
+      expect(workspace.reload.account_review_status).to be_nil
+    end
+
+    it "refuses an older verdict that arrives after a newer one" do
+      run(account_payload(field: "account_review_update", value: { "decision" => "APPROVED" }, time: 5.minutes.ago))
+      run(account_payload(field: "account_review_update", value: { "decision" => "REJECTED" }, time: 2.hours.ago))
+
+      expect(waba.reload.account_review_status).to eq("APPROVED")
+      expect(workspace.reload.account_review_status).to eq("APPROVED")
+    end
+
+    it "does not re-notify when the same verdict is redelivered" do
+      payload = account_payload(field: "account_review_update", value: { "decision" => "REJECTED" }, time: 1.minute.ago)
+      run(payload)
+      run(payload)
+
+      expect(owner.notifications.count).to eq(1)
+    end
+
+    # Pre-graph workspaces still get the legacy column written; there is simply
+    # no row to mirror it onto.
+    it "still records the verdict for a workspace with no WABA row" do
+      legacy = create(:workspace, :live, waba_id: "WABA-LEGACY", phone_number_id: "PN-LEGACY")
+
+      run(account_payload(field: "account_review_update", value: { "decision" => "REJECTED" }, waba_id: "WABA-LEGACY"))
+
+      expect(legacy.reload.account_review_status).to eq("REJECTED")
     end
   end
 
