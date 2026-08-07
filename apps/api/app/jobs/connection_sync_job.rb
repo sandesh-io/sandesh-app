@@ -51,21 +51,23 @@ class ConnectionSyncJob < ApplicationJob
     result.ok ? [] : [ result.error ].compact
   end
 
-  # The profile customers see in WhatsApp — read-only here; edits go straight to
-  # the Graph API from Settings. Stored separately from `business_profile`,
-  # which is free text the owner writes for the AI responder.
+  # The profile customers see in WhatsApp. Meta scopes it to the phone number,
+  # so it is read PER LINE — under Design A every line is its own front door and
+  # carries its own about text, address and website.
+  #
+  # Stored separately from `workspaces.business_profile`, which is free text the
+  # owner writes for the AI responder and which Meta never sees. Same read path
+  # as the Settings editor (Whatsapp::BusinessProfile.fetch), so an edit made
+  # there re-reads identical here instead of being overwritten by a second
+  # implementation of the same call.
+  #
+  # Isolated per line for the same reason every other step is isolated: one
+  # line's profile failing must not cost the others theirs.
   def sync_business_profile(workspace)
-    meta_id = workspace.credentials.phone_number_id
-    return [] if meta_id.blank?
-
-    res = Meta::Graph.get("#{meta_id}/whatsapp_business_profile",
-                          { fields: "about,address,description,email,profile_picture_url,websites,vertical" },
-                          token: workspace.credentials.access_token)
-    return [ "Business profile: #{res.error}" ] unless res.ok?
-
-    profile = Array(res.body["data"]).first
-    workspace.update!(meta_business_profile: profile) if profile.is_a?(Hash)
-    []
+    workspace.phone_numbers.active.where.not(meta_phone_number_id: nil).filter_map do |number|
+      result = Whatsapp::BusinessProfile.fetch(number)
+      "Business profile (#{number.label}): #{result.error}" unless result.ok?
+    end
   end
 
   # Business verification, read off the WABA node as `business_verification_status`

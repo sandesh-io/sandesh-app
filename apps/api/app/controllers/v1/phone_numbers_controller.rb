@@ -112,7 +112,35 @@ module V1
       render_verification(result, number)
     end
 
+    # GET /v1/phone_numbers/:id/profile — Meta's live profile for this line.
+    # Reading is owner-only like every other line mutation: the profile carries
+    # the business address and contact email.
+    def profile
+      number = current_workspace.phone_numbers.find(params[:id])
+      render_profile(Whatsapp::BusinessProfile.fetch(number))
+    end
+
+    # PATCH /v1/phone_numbers/:id/profile — write it, then re-read from Meta.
+    # Only the keys sent are written; Meta treats a field it receives as the new
+    # value, so a nil for something the customer didn't touch would blank it.
+    def update_profile
+      number = current_workspace.phone_numbers.find(params[:id])
+      render_profile(Whatsapp::BusinessProfile.update(number, profile_params))
+    end
+
     private
+
+    def profile_params
+      params.permit(:about, :address, :description, :email, :vertical, websites: []).to_h
+    end
+
+    def render_profile(result)
+      if result.ok?
+        render json: { profile: result.profile }
+      else
+        render json: { error: result.error }, status: :unprocessable_entity
+      end
+    end
 
     # Does this line carry anything worth keeping? Registration counts as well
     # as traffic: a line Meta ever accepted is a real asset with a real history

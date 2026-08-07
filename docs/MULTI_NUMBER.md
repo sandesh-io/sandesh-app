@@ -107,6 +107,41 @@ mirrors the workspace's legacy credential columns.
 Retired lines stay in `GET /v1/phone_numbers` and in the inbox line filter. They
 still own threads; hiding them would hide the customer's own history.
 
+## Business profile — three similarly named things, one collision
+
+| Thing | Who owns it | Who reads it |
+|---|---|---|
+| `phone_numbers.meta_business_profile` | **Meta**, per phone number. About text, address, description, email, websites, vertical — what a customer sees when they tap the business name in a chat. | Settings card, `ConnectionSyncJob` |
+| `workspaces.meta_business_profile` | The **default line's** copy of the above, mirrored for back-compat while the asset-graph migration runs. | existing settings payload |
+| `workspaces.business_profile` | The **owner**, free text. Meta never sees it. | `Ai::Responder` only |
+
+The last one is the collision the code already carried. It is unrelated to the
+other two and nothing in `Whatsapp::BusinessProfile` touches it.
+
+`GET/PATCH /v1/phone_numbers/:id/profile` → `Whatsapp::BusinessProfile`, which
+hits `/{phone-number-id}/whatsapp_business_profile` on the line's **own** WABA
+token (a second account's line is administered on its own token, never the
+primary's). Owner-only in both directions — the profile carries the business
+address and contact email.
+
+Two rules the implementation exists to hold:
+
+- **Write, then re-read.** Meta accepts the POST and then normalises. Echoing
+  back what we sent would show the customer a profile that isn't the one live on
+  their number, so what we store and return is always Meta's own answer.
+- **Only the keys the caller sent.** Meta treats every field it receives as the
+  new value, so passing a nil for something the customer didn't touch blanks it.
+
+Values are not validated locally. Meta owns the limits and the vertical
+vocabulary, both of which move, and a stale local copy of either would reject
+profiles Meta would have accepted; its message is surfaced instead.
+`profile_picture_url` is read-only — setting the picture goes through Meta's
+resumable-upload flow and a handle, which is a separate integration.
+
+`ConnectionSyncJob` reads through the same service, per active line, isolated
+from each other — so an edit made in Settings re-reads identical on the next
+sync rather than meeting a second implementation of the same call.
+
 ## Capacity reality (from RESEARCH.md)
 
 2 numbers until business verification, 20 after. Per-member numbers are a post-verification capability for teams ≤20; past that a second WABA is required and the template library fragments — treat >20 as out of scope.

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_08_07_130000) do
+ActiveRecord::Schema[8.1].define(version: 2026_08_07_140000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -409,6 +409,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_08_07_130000) do
     t.string "display_name"
     t.string "display_phone_number"
     t.string "messaging_tier"
+    t.jsonb "meta_business_profile", default: {}, null: false
     t.string "meta_phone_number_id"
     t.string "meta_status"
     t.string "name_status"

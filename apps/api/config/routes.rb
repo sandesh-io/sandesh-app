@@ -35,6 +35,10 @@ Rails.application.routes.draw do
       member do
         post :request_code
         post :verify_code
+        # The profile a customer sees in WhatsApp for THIS line. Unrelated to
+        # settings' `business_profile`, which is AI-responder free text.
+        get :profile
+        patch :profile, action: :update_profile
       end
     end
 
