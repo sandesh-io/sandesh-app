@@ -23,6 +23,19 @@ Rails.application.configure do
         cron: "* * * * *",
         class: "ScheduledCampaignDispatchJob",
         description: "Dispatch campaigns whose scheduled_at has arrived"
+      },
+      # Probe every connected workspace's token once a day. Meta publishes no
+      # expiry for a business integration system user token and documents no
+      # revocation mechanics (docs/TECH_PROVIDER.md), so there is no date to
+      # schedule against — the probe IS the expiry signal, and it has to run
+      # whether or not the customer is doing anything.
+      #
+      # Off the hour and early: a token revoked overnight should be flagged
+      # before the working day's first campaign, not after it.
+      connection_health: {
+        cron: "17 4 * * *",
+        class: "ConnectionHealthJob",
+        description: "Check every connected workspace's WhatsApp token still works"
       }
     }
   }

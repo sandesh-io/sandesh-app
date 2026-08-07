@@ -57,6 +57,30 @@ class Waba < ApplicationRecord
 
   def connected? = connection_status == "connected"
 
+  # The token Meta will actually accept for THIS account. Same fail-closed rule
+  # Whatsapp::Credentials applies and for the same reason: the legacy workspace
+  # columns hold the PRIMARY WABA's token, so a second WABA falling back to them
+  # would probe the first account's health and report it as its own.
+  def resolved_access_token
+    return access_token.presence unless primary?
+
+    access_token.presence || workspace.credentials.access_token.presence
+  end
+
+  # Meta stopped accepting this account's token. Credentials stay on the row —
+  # reconnecting must never cost the customer their contacts, threads or
+  # templates (docs/TECH_PROVIDER.md).
+  def connection_lost!(reason)
+    update!(connection_status: "connection_lost", connection_error: reason.to_s.presence, token_verified_at: nil)
+  end
+
+  # A round trip that worked is proof the connection recovered, so it has to
+  # clear the alarm as well as raise it — otherwise a workspace that reconnected
+  # keeps showing "Connection lost" until someone presses a button.
+  def connection_restored!
+    update!(connection_status: "connected", connection_error: nil, token_verified_at: Time.current)
+  end
+
   # Nil, not a guess: until Meta has told us the tier — by webhook or by the
   # Graph read at sync — we do not know it, and the dashboard has to say so
   # rather than invent a number the customer will plan a campaign around.

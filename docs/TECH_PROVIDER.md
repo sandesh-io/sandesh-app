@@ -143,6 +143,35 @@ webhook. Any of them flips `connection_status` to `connection_lost` and notifies
 the owner; **credentials stay on the row**, so reconnecting never costs the
 customer their contacts, conversations or templates.
 
+### Proactive detection
+
+All three signals above are *reactive*: each needs the customer to already be
+doing something, and two of them mean messages are failing right now. Since
+there is no published expiry to schedule against, the probe itself is the
+signal — [`ConnectionHealthJob`](../apps/api/app/jobs/connection_health_job.rb)
+runs daily and asks Meta two questions per WABA through
+[`Whatsapp::ConnectionHealth`](../apps/api/app/services/whatsapp/connection_health.rb):
+
+| Call | Answers | Why both |
+|---|---|---|
+| `GET /debug_token` (app token) | is the token itself still valid? | Authenticated as the *app*, so it answers even when the customer's token is dead |
+| `GET /{waba-id}?fields=id` (customer token) | does the token still reach this account? | A token survives the customer removing Sandesh from their business; its reach doesn't, and `debug_token` would still say `is_valid` |
+
+The bar for flagging a loss is **positive evidence** — `is_valid: false`, or
+error code 190 / 200 / 10 — never absence of success. A timeout, a 500 or a rate
+limit records `unknown` and leaves the status alone: flipping a working
+connection to "connection lost" because Meta blipped would stop that workspace's
+campaigns and send the customer back through onboarding for nothing.
+
+The probe is symmetric. A round trip that works clears a `connection_lost` the
+customer already fixed, so the banner can't outlive the problem. Notification
+fires once per *transition*, not once per probe.
+
+Per WABA, not per workspace: a second WABA is its own account with its own
+token, so its failure moves its own row and leaves the primary connection
+alone. The primary WABA and the legacy `workspaces` columns describe the same
+connection, so `Workspace#connection_lost!` owns both (it dual-writes).
+
 One thing did not resolve: the deauthorize callback carries a Facebook *user*
 id, while Embedded Signup only exposes a system-user id (`debug_token`'s
 `user_id`, stored as `meta_system_user_id`). Whether the two can ever be matched
