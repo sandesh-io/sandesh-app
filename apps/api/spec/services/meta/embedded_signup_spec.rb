@@ -138,6 +138,72 @@ RSpec.describe Meta::EmbeddedSignup do
     end
   end
 
+  # "Token expiry → Connection Lost → reconnect without data loss." The customer
+  # re-runs Embedded Signup on a workspace that already has history; every row
+  # they built has to still be there afterwards.
+  describe "reconnecting after a connection loss" do
+    before do
+      stub_exchange
+      stub_debug_token
+      stub_waba
+      stub_subscribe
+      run
+      workspace.reload.connection_lost!("Session has expired.")
+    end
+
+    it "updates the existing WABA row in place" do
+      original = workspace.reload.primary_waba
+
+      expect { run }.not_to change { Waba.count }
+      expect(workspace.reload.primary_waba.id).to eq(original.id)
+      expect(workspace.primary_waba.access_token).to eq("BISU-token")
+    end
+
+    it "clears the alarm on both the workspace and the WABA row" do
+      run
+
+      expect(workspace.reload).to have_attributes(connection_status: "connected", connection_error: nil)
+      expect(workspace.primary_waba).to have_attributes(connection_status: "connected", connection_error: nil)
+    end
+
+    # The date this customer first connected is the one thing a reconnect could
+    # silently destroy — and a revoked token is exactly when nobody is looking.
+    it "keeps the original connected_at and records the reconnect separately" do
+      first_connected = workspace.reload.connected_at
+      waba_connected = workspace.primary_waba.connected_at
+      expect(first_connected).to be_present
+
+      travel_to(1.hour.from_now) { run }
+
+      expect(workspace.reload.connected_at).to be_within(1.second).of(first_connected)
+      expect(workspace.reconnected_at).to be > first_connected
+      expect(workspace.primary_waba.connected_at).to be_within(1.second).of(waba_connected)
+      expect(workspace.primary_waba.reconnected_at).to be > waba_connected
+    end
+
+    it "leaves the customer's contacts, threads and templates untouched" do
+      contact = create(:contact, workspace:)
+      conversation = Conversation.create!(workspace:, contact:)
+      template = create(:message_template, workspace:)
+
+      expect { run }.not_to change { [ Contact.count, Conversation.count, MessageTemplate.count ] }
+      expect(contact.reload.opt_in_status).to eq("opted_in")
+      expect(conversation.reload.workspace_id).to eq(workspace.id)
+      expect(template.reload.status).to eq("approved")
+    end
+
+    # claim_conflict compares against OTHER tenants only. If it didn't exclude
+    # self, the reconnect would be refused as a cross-tenant claim on the ids the
+    # workspace already legitimately holds — the failure mode is a customer who
+    # can never recover from a revoked token.
+    it "doesn't refuse the workspace its own WABA and phone number" do
+      expect(workspace.reload).to have_attributes(waba_id: waba_id, phone_number_id: phone_number_id)
+      expect(workspace.phone_numbers.where(meta_phone_number_id: phone_number_id)).to exist
+
+      expect(run.ok?).to be(true)
+    end
+  end
+
   it "queues the initial sync" do
     stub_exchange
     stub_debug_token

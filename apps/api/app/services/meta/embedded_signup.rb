@@ -144,7 +144,9 @@ module Meta
           currency: waba["currency"].presence,
           timezone_id: waba["timezone_id"].presence,
           connection_status: "connected",
-          connected_at: Time.current,
+          # connected_at / reconnected_at are Waba.record_connection!'s to set —
+          # only it knows whether this row already existed, and a reconnect must
+          # not overwrite the date this account first connected.
           token_verified_at: Time.current,
           # The subscribed_apps call above is the only thing that makes Meta
           # deliver a webhook for this WABA; we are only here because it worked.
@@ -166,12 +168,23 @@ module Meta
         account_review_status: waba["account_review_status"].presence,
         token_source: "embedded_signup",
         connection_status: "connected",
-        connected_at: Time.current,
         token_verified_at: Time.current,
         connection_error: nil,
         # A real connection overrides an earlier "explore in demo mode".
-        force_mock: false
+        force_mock: false,
+        **workspace_connection_stamps
       )
+    end
+
+    # Same rule as Waba.stamp_connection, applied to the legacy columns the
+    # dashboard still reads from: first connect sets connected_at, every later
+    # run sets reconnected_at. Reconnecting after a revoked token is the most
+    # common reason this method runs twice, and it is exactly the moment nobody
+    # would notice the original date being destroyed.
+    def workspace_connection_stamps
+      return { connected_at: Time.current } if @workspace.connected_at.blank?
+
+      { reconnected_at: Time.current }
     end
 
     def failure(message)
