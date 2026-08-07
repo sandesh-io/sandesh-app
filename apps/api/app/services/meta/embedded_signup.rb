@@ -58,6 +58,10 @@ module Meta
       return failure("Couldn't subscribe to this account's updates: #{subscription.error}") unless subscription.ok?
 
       persist!(token:, system_user_id: grant["user_id"], waba: waba.body)
+      # A lifecycle callback that arrived before this connection existed named an
+      # id nobody could match at the time. It is only knowable now, so the
+      # backlog gets its chance the moment the id is written.
+      UserRequestResolver.drain
       ConnectionSyncJob.perform_later(@workspace.id)
       Result.new(ok: true, error: nil)
     rescue ActiveRecord::RecordNotUnique

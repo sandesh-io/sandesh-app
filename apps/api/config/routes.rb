@@ -111,6 +111,9 @@ Rails.application.routes.draw do
         post :enable
       end
     end
+    # Deletion / deauthorization backlog: the requests automatic linkage
+    # couldn't attach to a workspace still have to be answerable by hand.
+    resources :meta_requests, only: %i[index show update]
     resources :templates, only: %i[index show] do
       member do
         post :block

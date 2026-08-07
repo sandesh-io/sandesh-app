@@ -20,7 +20,11 @@ module Meta
     def deauthorize
       payload = verified_payload or return head :bad_request
 
-      MetaUserRequest.record_deauthorization!(meta_user_id: payload["user_id"].to_s, payload:)
+      record = MetaUserRequest.record_deauthorization!(meta_user_id: payload["user_id"].to_s, payload:)
+      # Best effort: the id may name a person Sandesh has never seen, in which
+      # case the row stays unlinked and an operator answers it from the console.
+      # Either way the receipt is already written — Meta gets its 200.
+      Meta::UserRequestResolver.call(record)
       head :ok
     end
 
@@ -28,6 +32,7 @@ module Meta
       payload = verified_payload or return head :bad_request
 
       request_record = MetaUserRequest.open_deletion!(meta_user_id: payload["user_id"].to_s, payload:)
+      Meta::UserRequestResolver.call(request_record)
 
       # Meta requires exactly this shape: a URL a human can open to see where
       # their request stands, plus the code identifying it.

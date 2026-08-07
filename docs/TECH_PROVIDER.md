@@ -172,12 +172,40 @@ token, so its failure moves its own row and leaves the primary connection
 alone. The primary WABA and the legacy `workspaces` columns describe the same
 connection, so `Workspace#connection_lost!` owns both (it dual-writes).
 
-One thing did not resolve: the deauthorize callback carries a Facebook *user*
-id, while Embedded Signup only exposes a system-user id (`debug_token`'s
-`user_id`, stored as `meta_system_user_id`). Whether the two can ever be matched
-is unverified, so `MetaUserRequest` deauthorize records are still not linked to
-a workspace, and connection loss is detected from the three signals above rather
-than from that callback.
+### The deauthorize callback and who it names (G11)
+
+The deauthorize and data-deletion callbacks carry a Facebook *user* id in their
+`signed_request`; Embedded Signup gives us `debug_token`'s `user_id`, stored as
+`meta_system_user_id`. **These are different id spaces.** The callback names a
+*person* who removed the app (an app-scoped id for that human), while a business
+integration system user token's `user_id` identifies the *system user* Meta
+created for the connection — an entity, not a human. Nothing in Meta's docs
+promises the two ever coincide, and there is no documented endpoint that maps
+one to the other.
+
+So the linkage is attempted, never assumed. `MetaUserRequest.workspace_for`
+matches the callback's id against `workspaces.meta_system_user_id` and
+`wabas.meta_system_user_id`, and acts **only on exactly one hit** — two
+candidates is "we don't know whose this is", the same fail-closed rule webhook
+routing follows. On a match,
+[`Meta::UserRequestResolver`](../apps/api/app/services/meta/user_request_resolver.rb)
+attaches the workspace and, for a deauthorization, flips `connection_status` to
+`connection_lost` and notifies the owner: an app that was removed is a dead
+token by definition. Requests that arrived before the customer connected are
+re-tried whenever an Embedded Signup run records a new id (`.drain`) — but a
+callback older than the connection's own `token_verified_at` links without
+acting, since it describes a token that no longer exists.
+
+When nothing matches, the row stays unlinked and the receipt still stands. That
+backlog is visible and answerable at `GET /admin/meta_requests`, where an
+operator attaches the workspace by hand (the raw Meta payload is all there is to
+identify them by) and closes the request. **A deletion request nobody can answer
+is an App Review problem**, so unresolvable has to be a state someone reaches
+deliberately rather than a queue nobody can see.
+
+The three reactive signals and the daily probe remain the detection mechanism
+for connection loss. This callback is a fourth signal when it happens to
+resolve, never the one the design depends on.
 
 ## Limits and deadlines
 
