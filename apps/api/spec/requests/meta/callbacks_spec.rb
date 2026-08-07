@@ -16,6 +16,22 @@ RSpec.describe "Meta app lifecycle callbacks" do
       expect(record.payload).to include("user_id" => "1234567890")
     end
 
+    # The linkage may or may not be possible depending on which id Meta puts in
+    # the callback (docs/TECH_PROVIDER.md, G11) — when it does match, removing
+    # the app is a dead token and has to read as one immediately.
+    it "disconnects the workspace whose Meta user id it names" do
+      workspace = create(:workspace, :live, meta_system_user_id: "1234567890",
+                                            connection_status: "connected", token_verified_at: 1.day.ago)
+
+      with_env("WHATSAPP_APP_SECRET" => secret) do
+        post "/meta/deauthorize", params: { signed_request: signed_request(payload, secret) }
+      end
+
+      expect(response).to have_http_status(:ok)
+      expect(MetaUserRequest.sole.workspace).to eq(workspace)
+      expect(workspace.reload.connection_status).to eq("connection_lost")
+    end
+
     it "refuses a forged request and records nothing" do
       with_env("WHATSAPP_APP_SECRET" => secret) do
         post "/meta/deauthorize", params: { signed_request: signed_request(payload, "not-the-secret") }
