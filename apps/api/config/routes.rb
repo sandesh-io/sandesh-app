@@ -28,6 +28,8 @@ Rails.application.routes.draw do
     # while this server has no Meta app configured.
     post "connection/embedded_signup", to: "connection#embedded_signup"
     post "connection/simulate", to: "connection#simulate"
+    # Customer-initiated: tells Meta to stop, clears the token, keeps the data.
+    delete "connection", to: "connection#disconnect"
     resources :phone_numbers, only: %i[index create update destroy] do
       collection { post :sync }
       # Meta's ownership check for a line added after Embedded Signup. Strictly

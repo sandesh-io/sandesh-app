@@ -145,4 +145,41 @@ RSpec.describe "V1::Connection" do
       expect(response.parsed_body["detail"]).to match(/Network error/)
     end
   end
+
+  describe "DELETE /v1/connection" do
+    let(:workspace) { create(:workspace, :live, waba_id: "9001", phone_number_id: "555001", access_token: "ws-secret") }
+    let(:user) { create(:user, workspace:) }
+
+    it "disconnects and returns the connection card the UI redraws from" do
+      stub_request(:delete, "https://graph.facebook.com/v25.0/9001/subscribed_apps")
+        .to_return(status: 200, body: "{}")
+
+      delete "/v1/connection", headers: auth_headers(user)
+
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to include("connection_status" => "disconnected",
+                                              "has_token" => false,
+                                              "meta_unsubscribed" => true)
+      expect(workspace.reload.access_token).to be_nil
+    end
+
+    # Ending the workspace's connection is not a thing a teammate does.
+    it "is owner-only" do
+      member = create(:user, workspace:, role: "member")
+
+      delete "/v1/connection", headers: auth_headers(member)
+
+      expect(response).to have_http_status(:forbidden)
+      expect(workspace.reload.access_token).to eq("ws-secret")
+    end
+
+    it "422s a workspace that has nothing connected" do
+      other = create(:user)
+
+      delete "/v1/connection", headers: auth_headers(other)
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to match(/isn't connected/)
+    end
+  end
 end

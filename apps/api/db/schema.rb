@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_08_07_160000) do
+ActiveRecord::Schema[8.1].define(version: 2026_08_07_170000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -469,6 +469,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_08_07_160000) do
     t.string "connection_status", default: "not_connected", null: false
     t.datetime "created_at", null: false
     t.string "currency"
+    t.datetime "disconnected_at"
     t.integer "max_phone_numbers"
     t.string "messaging_tier"
     t.bigint "meta_business_id"
@@ -513,6 +514,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_08_07_160000) do
     t.text "connection_error"
     t.string "connection_status", default: "not_connected", null: false
     t.datetime "created_at", null: false
+    t.datetime "disconnected_at"
     t.boolean "force_mock", default: false, null: false
     t.string "inbox_visibility", default: "shared", null: false
     t.string "meta_business_id"
