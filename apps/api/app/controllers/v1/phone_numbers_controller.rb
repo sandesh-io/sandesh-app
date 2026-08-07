@@ -44,13 +44,42 @@ module V1
       render_not_unique(e)
     end
 
-    # DELETE /v1/phone_numbers/:id — only an empty, non-default line can go.
+    # DELETE /v1/phone_numbers/:id — remove a line from the account.
+    #
+    # Two different things wear this verb, and the difference is history:
+    #
+    #   - A line that ever carried a thread, or was ever registered at Meta, is
+    #     DEREGISTERED and RETIRED. The row, its conversations and every message
+    #     on it stay exactly where they are. Deleting them to reflect a
+    #     Meta-side removal would destroy the customer's record of what was
+    #     said and the evidence behind every consent decision on that line.
+    #   - A line that was never registered and never carried a thread is a typo
+    #     row. Nothing is lost by deleting it, and leaving retired typo rows in
+    #     the settings list forever helps nobody.
+    #
+    # The default line is neither: it mirrors the workspace connection and is
+    # refused by the model in both directions.
     def destroy
       number = current_workspace.phone_numbers.find(params[:id])
-      if number.destroy
-        head :no_content
+      return render json: { error: PhoneNumber::DEFAULT_LINE_LOCKED }, status: :unprocessable_entity if number.default_line?
+
+      unless retirable?(number)
+        return head :no_content if number.destroy
+
+        return render json: { error: number.errors.full_messages.to_sentence }, status: :unprocessable_entity
+      end
+
+      result = Whatsapp::NumberDeregistration.call(number)
+      # A Meta-side failure does not block the local retirement. The customer
+      # asked for this line to stop sending; refusing on Meta's behalf would
+      # leave it live in Sandesh, still picked for campaigns, while they believe
+      # it is gone. Retire it and say what Meta said.
+      number.deactivate!
+      payload = serialize(number.reload, current_workspace.conversations.where(phone_number: number).count)
+      if result.ok?
+        render json: payload
       else
-        render json: { error: number.errors.full_messages.to_sentence }, status: :unprocessable_entity
+        render json: { error: result.error }.merge(payload), status: :unprocessable_entity
       end
     end
 
@@ -84,6 +113,14 @@ module V1
     end
 
     private
+
+    # Does this line carry anything worth keeping? Registration counts as well
+    # as traffic: a line Meta ever accepted is a real asset with a real history
+    # at Meta's end, even if nobody messaged it from here yet.
+    def retirable?(number)
+      number.deactivated? || number.registered_at.present? ||
+        number.conversations.exists? || number.messages.exists?
+    end
 
     # The line's own state ships with the error too — the failure usually
     # changed something (a code was requested, or verification landed and only
@@ -141,6 +178,9 @@ module V1
         verification_code_method: number.verification_code_method,
         registered_at: number.registered_at,
         meta_status: number.meta_status,
+        # Retired lines stay in the list on purpose — they still own threads,
+        # and hiding them would hide the customer's own history.
+        deactivated_at: number.deactivated_at,
         thread_count:,
         created_at: number.created_at
       }

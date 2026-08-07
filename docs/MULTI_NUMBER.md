@@ -71,6 +71,42 @@ Mock workspaces walk the identical path with no network (`MOCK_CODE`,
 `Whatsapp::MockClient` posture) — including the wrong-code branch, so the failure
 path is exercised before a customer finds it.
 
+## Removing a line — deregister, never delete
+
+`DELETE /v1/phone_numbers/:id` means two different things, and the difference is
+history:
+
+- A line that was ever **registered**, or ever carried a thread, is
+  **deregistered at Meta** (`POST /{phone-number-id}/deregister`) and **retired
+  locally** (`phone_numbers.deactivated_at`). The row, its conversations and
+  every message on it stay exactly where they are.
+- A line that was never registered and never carried a thread is a typo row and
+  is deleted outright. Nothing is lost.
+
+**Never delete history to reflect a Meta-side removal.** Conversations are unique
+per `(phone_number_id, contact_id)` and `messages.phone_number_id` is NOT NULL —
+dropping the line orphans every thread that ran on it, along with the evidence
+behind every consent decision recorded there. Both associations are
+`dependent: :restrict_with_error` for exactly this reason.
+
+A Meta-side failure does **not** block the local retirement. The customer asked
+for the line to stop sending; refusing on Meta's behalf would leave it live in
+Sandesh — still eligible for campaigns — while they believe it is gone. It is
+retired, and Meta's message is returned alongside the updated row.
+
+Retirement demotes a `campaign` line to `shared`: "which line do campaigns leave
+from" has exactly one answer (partial unique index), and a dead line holding that
+slot would block the replacement the customer is retiring it to make room for.
+
+`PhoneNumber#sendable?` is the gate, checked in `V1::ConversationsController`
+(`reply`, `send_template`), `CampaignSendJob` (mid-blast retirement, same
+freeze-in-place shape as a suspended workspace), and `Workspace#campaign_phone_number`
+(via `PhoneNumber.active`). The default line can be retired by neither route — it
+mirrors the workspace's legacy credential columns.
+
+Retired lines stay in `GET /v1/phone_numbers` and in the inbox line filter. They
+still own threads; hiding them would hide the customer's own history.
+
 ## Capacity reality (from RESEARCH.md)
 
 2 numbers until business verification, 20 after. Per-member numbers are a post-verification capability for teams ≤20; past that a second WABA is required and the template library fragments — treat >20 as out of scope.

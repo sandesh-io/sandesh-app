@@ -162,6 +162,23 @@ RSpec.describe "V1::Conversations" do
   end
 
   describe "POST /v1/conversations/:id/reply" do
+    # A retired line keeps its threads readable — Meta has deregistered the
+    # number, so only sending is closed, not the history.
+    it "refuses to send from a retired line, with the window wide open" do
+      line = create(:phone_number, workspace:)
+      contact = create(:contact, workspace:)
+      convo = workspace.conversations.create!(contact:, phone_number: line, last_inbound_at: 1.minute.ago)
+      line.deactivate!
+
+      expect {
+        post "/v1/conversations/#{convo.id}/reply", params: { body: "hi" }, headers: auth_headers(user)
+      }.not_to change(Message, :count)
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to match(/removed/)
+      expect(Conversation.exists?(convo.id)).to be(true)
+    end
+
     it "still enforces the 24h window" do
       contact = create(:contact, workspace:, last_inbound_at: 25.hours.ago)
       convo = workspace.conversations.create!(contact:)

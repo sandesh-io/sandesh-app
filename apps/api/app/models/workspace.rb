@@ -148,8 +148,11 @@ class Workspace < ApplicationRecord
   # A live workspace never blasts through a line with no Meta id of its own —
   # the send would silently ride the default number's credentials, which is the
   # exact exposure the campaign line exists to prevent.
+  # A retired line is skipped here as well as demoted on retirement: the demote
+  # keeps the DB slot free, this keeps a line retired by any other route (console
+  # surgery, a future bulk path) from becoming the sender of a blast.
   def campaign_phone_number
-    line = phone_numbers.find_by(purpose: "campaign")
+    line = phone_numbers.active.find_by(purpose: "campaign")
     return default_phone_number if line.nil? || (live? && line.meta_phone_number_id.blank?)
 
     line
