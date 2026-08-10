@@ -52,7 +52,6 @@ module Meta
           token_source: "embedded_signup",
           account_review_status: "APPROVED",
           connection_status: "connected",
-          connected_at: Time.current,
           token_verified_at: Time.current,
           subscribed_at: Time.current
         }
@@ -74,9 +73,11 @@ module Meta
         account_review_status: "APPROVED",
         token_source: "embedded_signup",
         connection_status: "connected",
-        connected_at: Time.current,
         token_verified_at: Time.current,
-        connection_error: nil
+        connection_error: nil,
+        # Same first-connect-vs-reconnect rule as the real flow: the simulation
+        # is only useful while it behaves like the thing it stands in for.
+        **(@workspace.connected_at.blank? ? { connected_at: Time.current } : { reconnected_at: Time.current })
       )
       @workspace.phone_numbers.where(waba_id: nil).update_all(waba_id: waba.id, updated_at: Time.current) if waba
     end

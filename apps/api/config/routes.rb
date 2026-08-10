@@ -28,8 +28,20 @@ Rails.application.routes.draw do
     # while this server has no Meta app configured.
     post "connection/embedded_signup", to: "connection#embedded_signup"
     post "connection/simulate", to: "connection#simulate"
+    # Customer-initiated: tells Meta to stop, clears the token, keeps the data.
+    delete "connection", to: "connection#disconnect"
     resources :phone_numbers, only: %i[index create update destroy] do
       collection { post :sync }
+      # Meta's ownership check for a line added after Embedded Signup. Strictly
+      # ordered — request, then verify (which chains registration).
+      member do
+        post :request_code
+        post :verify_code
+        # The profile a customer sees in WhatsApp for THIS line. Unrelated to
+        # settings' `business_profile`, which is AI-responder free text.
+        get :profile
+        patch :profile, action: :update_profile
+      end
     end
 
     resources :contacts, only: %i[index show create update destroy] do
@@ -101,6 +113,9 @@ Rails.application.routes.draw do
         post :enable
       end
     end
+    # Deletion / deauthorization backlog: the requests automatic linkage
+    # couldn't attach to a workspace still have to be answerable by hand.
+    resources :meta_requests, only: %i[index show update]
     resources :templates, only: %i[index show] do
       member do
         post :block

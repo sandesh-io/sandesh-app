@@ -24,6 +24,26 @@ RSpec.describe ConnectionSyncJob do
         .to_return(status:, body: body.to_json)
     end
 
+    # The two WABA-node reads are deliberately separate requests: an unknown
+    # name in `fields=` fails the whole call with error 100, so a wrong guess
+    # about the tier field must not be able to take verification with it.
+    def stub_verification(status: "verified", http: 200)
+      body = http == 200 ? { id: "9001", business_verification_status: status } : { error: { message: "(#100) bad field" } }
+      stub_request(:get, %r{graph\.facebook\.com/v25\.0/9001\?fields=business_verification_status})
+        .to_return(status: http, body: body.to_json)
+    end
+
+    def stub_tier(tier: "TIER_10K", http: 200)
+      body = http == 200 ? { id: "9001", whatsapp_business_manager_messaging_limit: tier } : { error: { message: "(#100) bad field" } }
+      stub_request(:get, %r{graph\.facebook\.com/v25\.0/9001\?fields=whatsapp_business_manager_messaging_limit})
+        .to_return(status: http, body: body.to_json)
+    end
+
+    before do
+      stub_verification
+      stub_tier
+    end
+
     it "syncs numbers, registers them on the Cloud API, imports templates and stores the profile" do
       stub_numbers([ { id: "555001", display_phone_number: "+61 400 111 111", verified_name: "Bright Coffee",
                        quality_rating: "GREEN", status: "CONNECTED" } ])
@@ -84,6 +104,109 @@ RSpec.describe ConnectionSyncJob do
       expect(workspace.phone_numbers.find_by(meta_phone_number_id: "555001")).to be_present
       expect(workspace.reload.connection_error).to be_present
     end
+
+    # Meta's five dashboard signals include business verification, and nothing
+    # ever wrote it before this — the column held its "unknown" default forever.
+    describe "business verification" do
+      let!(:business) { create(:meta_business, workspace:, meta_business_id: "BM-1") }
+      let!(:waba) { create(:waba, workspace:, waba_id: "9001", meta_business: business) }
+
+      before do
+        stub_numbers([ { id: "555001", display_phone_number: "+61 400 111 111", status: "CONNECTED" } ])
+        stub_register
+        stub_templates
+        stub_profile
+      end
+
+      it "records what Meta reports on the business node and stamps when it passed" do
+        described_class.perform_now(workspace.id)
+
+        business.reload
+        expect(business.verification_status).to eq("verified")
+        expect(business.verified_at).to be_present
+      end
+
+      it "keeps Meta's own vocabulary rather than collapsing it to “pending”" do
+        stub_verification(status: "PENDING_NEED_MORE_INFO") # Meta ships this enum in both cases
+
+        described_class.perform_now(workspace.id)
+
+        business.reload
+        expect(business.verification_status).to eq("pending_need_more_info")
+        # The distinction that matters: Meta is waiting on the CUSTOMER here.
+        expect(business).to be_verification_action_required
+        expect(business.verified_at).to be_nil
+      end
+
+      it "leaves the last known answer alone when Meta returns a status we don't model" do
+        business.update!(verification_status: "verified")
+        stub_verification(status: "SOMETHING_NEW")
+
+        described_class.perform_now(workspace.id)
+
+        expect(business.reload.verification_status).to eq("verified")
+      end
+
+      it "reports the failure without costing the customer the rest of the sync" do
+        stub_verification(http: 400)
+
+        described_class.perform_now(workspace.id)
+
+        expect(workspace.phone_numbers.find_by(meta_phone_number_id: "555001").registered_at).to be_present
+        expect(workspace.reload.connection_error).to match(/Business verification/)
+      end
+
+      it "does not treat verification as Meta's policy review of the WABA" do
+        described_class.perform_now(workspace.id)
+
+        # Different axis, different failure: a verified business can still be
+        # under review, and being un-reviewed is not being verified.
+        expect(waba.reload.account_review_status).to be_nil
+      end
+    end
+
+    describe "messaging tier" do
+      let!(:waba) { create(:waba, workspace:, waba_id: "9001") }
+
+      before do
+        stub_numbers([ { id: "555001", display_phone_number: "+61 400 111 111", status: "CONNECTED" } ])
+        stub_register
+        stub_templates
+        stub_profile
+      end
+
+      it "bootstraps the tier for a WABA that connected before we saw a webhook" do
+        described_class.perform_now(workspace.id)
+
+        waba.reload
+        expect(waba.messaging_tier).to eq("TIER_10K")
+        expect(waba.messaging_tier_label).to eq("10K customers/24h")
+        # Left NULL on purpose: that column anchors the WEBHOOK's ordering, and
+        # stamping our read time into it would make the next push look stale.
+        expect(waba.capability_updated_at).to be_nil
+      end
+
+      it "never overwrites a tier Meta pushed us — the webhook is the source of truth" do
+        waba.update!(messaging_tier: "TIER_100K", capability_updated_at: 1.hour.ago)
+        request = stub_tier(tier: "TIER_250")
+
+        described_class.perform_now(workspace.id)
+
+        expect(waba.reload.messaging_tier).to eq("TIER_100K")
+        expect(request).not_to have_been_requested
+      end
+
+      it "costs nothing else when Meta rejects the field name" do
+        stub_tier(http: 400)
+
+        described_class.perform_now(workspace.id)
+
+        expect(waba.reload.messaging_tier).to be_nil
+        # Not surfaced: the webhook delivers this anyway, and the field is not on
+        # every API version.
+        expect(workspace.reload.connection_error).to be_nil
+      end
+    end
   end
 
   describe "a simulated connection" do
@@ -98,6 +221,17 @@ RSpec.describe ConnectionSyncJob do
       expect(line.registered_at).to be_present
       expect(line.meta_status).to eq("CONNECTED")
       expect(workspace.token_verified_at).to be_present
+    end
+
+    # Mock mode is a faithful simulation, not a flattering one — a fresh account
+    # nobody has verified sits at Meta's entry tier.
+    it "simulates the entry tier and an unverified business rather than a rosy one" do
+      Meta::MockEmbeddedSignup.call(workspace:)
+
+      described_class.perform_now(workspace.id)
+
+      expect(workspace.reload.primary_waba.messaging_tier).to eq("TIER_250")
+      expect(workspace.meta_businesses.map(&:verification_status)).to all(eq("not_verified"))
     end
   end
 

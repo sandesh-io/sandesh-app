@@ -64,6 +64,24 @@ class Workspace < ApplicationRecord
   # workspace can never claim "live" while silently sending through the mock.
   def live? = !force_mock? && credentials.configured?
 
+  # Meta rates quality PER LINE; there is no account-level rating to read. The
+  # `quality_rating` column is a leftover from the single-number era and is now
+  # written by nothing the customer sees, so the card derives the account view
+  # from the lines instead — worst rating wins, because the worst line is the
+  # one that gets templates paused and numbers restricted.
+  #
+  # Only REGISTERED lines count: an unregistered number cannot send, so its
+  # rating describes nothing the customer is currently doing. No registered
+  # lines, or none Meta has rated yet, is honestly "UNKNOWN".
+  QUALITY_ORDER = %w[RED YELLOW GREEN].freeze
+
+  def derived_quality_rating
+    rated = phone_numbers.filter_map do |number|
+      number.quality_rating if number.registered_at.present? && QUALITY_ORDER.include?(number.quality_rating)
+    end
+    rated.min_by { |rating| QUALITY_ORDER.index(rating) } || "UNKNOWN"
+  end
+
   def credentials = Whatsapp::Credentials.for(self)
 
   # How far this workspace got through connecting — the onboarding lifecycle,
@@ -107,6 +125,20 @@ class Workspace < ApplicationRecord
                           token_verified_at: nil)
   end
 
+  # The other half of connection_lost!: a token that answers Meta again proves
+  # the connection recovered, and leaving the alarm up after that is a lie the
+  # customer has to clear by hand. Deliberately narrow — it only ever lifts
+  # `connection_lost`, so it can never resurrect a workspace the customer
+  # disconnected on purpose or one that never connected at all.
+  def connection_restored!
+    was_lost = connection_status == "connection_lost"
+    update!(token_verified_at: Time.current,
+            connection_status: was_lost ? "connected" : connection_status,
+            connection_error: was_lost ? nil : connection_error)
+    primary_waba&.connection_restored! if was_lost
+    was_lost
+  end
+
   # Six digits, generated once and kept: Meta asks for the same PIN again to
   # re-register a number or migrate it between WABAs.
   def two_step_pin!
@@ -130,8 +162,11 @@ class Workspace < ApplicationRecord
   # A live workspace never blasts through a line with no Meta id of its own —
   # the send would silently ride the default number's credentials, which is the
   # exact exposure the campaign line exists to prevent.
+  # A retired line is skipped here as well as demoted on retirement: the demote
+  # keeps the DB slot free, this keeps a line retired by any other route (console
+  # surgery, a future bulk path) from becoming the sender of a blast.
   def campaign_phone_number
-    line = phone_numbers.find_by(purpose: "campaign")
+    line = phone_numbers.active.find_by(purpose: "campaign")
     return default_phone_number if line.nil? || (live? && line.meta_phone_number_id.blank?)
 
     line

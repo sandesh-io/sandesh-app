@@ -607,8 +607,33 @@ function WhatsappSection({ settings, onSaved }: { settings: Settings; onSaved: (
           <KeyValue label="Credentials source">{SOURCE_LABEL[settings.connection_source]}</KeyValue>
           <KeyValue label="Quality rating">
             <Badge variant={qualityVariant}>● {settings.quality_rating}</Badge>
+            {settings.phone_numbers.length > 1 && (
+              <span className="block text-xs font-normal text-ink-muted">Worst of {settings.phone_numbers.length} lines</span>
+            )}
           </KeyValue>
-          <KeyValue label="Messaging limit">{settings.messaging_tier}</KeyValue>
+          <KeyValue label="Business verification">
+            <Badge
+              variant={
+                settings.business_verification_status === "verified"
+                  ? "success"
+                  : settings.business_verification_action_required
+                    ? "warning"
+                    : settings.business_verification_status === "unknown"
+                      ? "default"
+                      : "danger"
+              }
+            >
+              {settings.business_verification_label}
+            </Badge>
+            {settings.business_verification_action_required && (
+              <span className="block text-xs font-normal text-ink-muted">
+                Meta is waiting on you — finish verification in Business Manager to raise your limit.
+              </span>
+            )}
+          </KeyValue>
+          <KeyValue label="Messaging limit">
+            {settings.messaging_tier_label ?? <span className="text-ink-muted">Not reported yet</span>}
+          </KeyValue>
         </dl>
 
         <div className="mt-5 border-t border-line pt-4">

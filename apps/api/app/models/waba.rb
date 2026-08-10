@@ -38,7 +38,53 @@ class Waba < ApplicationRecord
 
   scope :primary, -> { where(primary: true) }
 
+  # Meta's daily-conversation tiers, rendered the way the customer counts them:
+  # unique recipients they may start a conversation with in a rolling 24 hours.
+  # Vocabulary verified against Meta's live reference 2026-08-07 —
+  # `whatsapp_business_manager_messaging_limit` on the WABA node and
+  # `max_daily_conversations_per_business` in the business_capability_update
+  # webhook, which share it.
+  TIER_LABELS = {
+    "TIER_50" => "50 customers/24h",
+    "TIER_250" => "250 customers/24h",
+    "TIER_1K" => "1K customers/24h",
+    "TIER_2K" => "2K customers/24h",
+    "TIER_10K" => "10K customers/24h",
+    "TIER_100K" => "100K customers/24h",
+    "TIER_UNLIMITED" => "Unlimited",
+    "UNTIERED" => "Unlimited"
+  }.freeze
+
   def connected? = connection_status == "connected"
+
+  # The token Meta will actually accept for THIS account. Same fail-closed rule
+  # Whatsapp::Credentials applies and for the same reason: the legacy workspace
+  # columns hold the PRIMARY WABA's token, so a second WABA falling back to them
+  # would probe the first account's health and report it as its own.
+  def resolved_access_token
+    return access_token.presence unless primary?
+
+    access_token.presence || workspace.credentials.access_token.presence
+  end
+
+  # Meta stopped accepting this account's token. Credentials stay on the row —
+  # reconnecting must never cost the customer their contacts, threads or
+  # templates (docs/TECH_PROVIDER.md).
+  def connection_lost!(reason)
+    update!(connection_status: "connection_lost", connection_error: reason.to_s.presence, token_verified_at: nil)
+  end
+
+  # A round trip that worked is proof the connection recovered, so it has to
+  # clear the alarm as well as raise it — otherwise a workspace that reconnected
+  # keeps showing "Connection lost" until someone presses a button.
+  def connection_restored!
+    update!(connection_status: "connected", connection_error: nil, token_verified_at: Time.current)
+  end
+
+  # Nil, not a guess: until Meta has told us the tier — by webhook or by the
+  # Graph read at sync — we do not know it, and the dashboard has to say so
+  # rather than invent a number the customer will plan a campaign around.
+  def messaging_tier_label = TIER_LABELS[messaging_tier.to_s]
 
   # Fabricated by Meta::MockEmbeddedSignup — no Meta id ever carries this prefix.
   def simulated? = waba_id.to_s.start_with?("mock-")
@@ -66,9 +112,20 @@ class Waba < ApplicationRecord
     # method only ever runs on a successful connect, so the last failure's
     # message is stale by definition.
     record.connection_error = nil
+    stamp_connection(record)
     record.save!
     record
   end
+
+  # A reconnect is a recovery, not a new customer. Overwriting connected_at
+  # would destroy the only record of when this account first connected — and
+  # it would be destroyed by the act of recovering from a revoked token, which
+  # is precisely when nobody is looking at it.
+  def self.stamp_connection(record)
+    record.reconnected_at = Time.current if record.connected_at.present?
+    record.connected_at ||= Time.current
+  end
+  private_class_method :stamp_connection
 
   private
 

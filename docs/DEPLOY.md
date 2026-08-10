@@ -25,30 +25,53 @@ Four containers, one `kamal` docker network, one `kamal-proxy`:
 
 | Container | From | Notes |
 |---|---|---|
-| `kamal-proxy` | Kamal | Owns :80, routes `/api/*` to the API |
+| `kamal-proxy` | Kamal | Owns :80, routes `/api/*` on the API subdomain |
 | `sandesh-api-web` | `apps/api` | Thruster + Puma, serves `/api`, runs migrations on boot |
 | `sandesh-api-job` | `apps/api` | `good_job start` — campaign sends and cron |
 | `sandesh-api-db` | `postgres:16` | Data in a named volume, published to `127.0.0.1` only |
 
 ### Routing, and why it matters
 
-`kamal-proxy` serves only `/api/*`, stripping the prefix: the caller hits
-`https://HOST/api/v1/campaigns` and Rails sees `/v1/campaigns`. The prefix is
-kept deliberately even though the API is alone on the box — if the edge later
-serves the web app on the same hostname and routes `/api/*` to the tunnel, the
-browser stays same-origin (`NEXT_PUBLIC_API_URL=/api`, no CORS) with zero
-config change. Anything outside `/api/*` 404s at the proxy.
+**Two hostnames, and they are not the same.** The API answers on its own
+subdomain — `api.sandesh.businessphonesystem.org`, the Cloudflare tunnel's
+destination (`proxy.hosts` in `apps/api/config/deploy.yml`). The web app is
+served separately on `sandesh.businessphonesystem.org`.
+
+`kamal-proxy` serves only `/api/*` on that subdomain, stripping the prefix: the
+caller hits `https://api.sandesh.businessphonesystem.org/api/v1/campaigns` and
+Rails sees `/v1/campaigns`. Anything outside `/api/*` 404s at the proxy before
+it ever reaches the app.
+
+**The browser is cross-origin.** Separate hostnames mean CORS is load-bearing,
+not decorative: `WEB_ORIGIN` in `apps/api/config/deploy.yml` must name the web
+app's origin exactly, because `config/initializers/cors.rb` allows that single
+origin and nothing else. A wrong value blocks every call the app makes.
+
+The web app points at the API with an absolute base URL:
+
+```
+NEXT_PUBLIC_API_URL=https://api.sandesh.businessphonesystem.org/api
+```
+
+That value is **inlined into the client bundle at build time** (it is the
+`ARG` default in `apps/web/Dockerfile`), so setting it as a runtime variable on
+the edge host does nothing — changing the API hostname requires a web rebuild.
 
 **No TLS on the box.** `ssl: false`: the Cloudflare edge terminates HTTPS and
 the tunnel delivers plain HTTP to `kamal-proxy`'s port 80. (Let's Encrypt could
 never issue here anyway — zero inbound ports means the ACME challenge cannot
 reach the instance.)
 
-**The Meta callback URLs therefore carry the `/api` prefix:**
+`forward_headers: true` is set for the same reason: cloudflared is the only
+thing that can reach port 80, and its `X-Forwarded-For` carries the only copy
+of the caller's real IP. Without it every caller shares one bucket in the
+per-IP login/signup throttles.
 
-- Webhook: `https://HOST/api/webhooks/whatsapp`
-- Deauthorize: `https://HOST/api/meta/deauthorize`
-- Data deletion: `https://HOST/api/meta/data-deletion`
+**The Meta callback URLs carry both the subdomain and the `/api` prefix:**
+
+- Webhook: `https://api.sandesh.businessphonesystem.org/api/webhooks/whatsapp`
+- Deauthorize: `https://api.sandesh.businessphonesystem.org/api/meta/deauthorize`
+- Data deletion: `https://api.sandesh.businessphonesystem.org/api/meta/data-deletion`
 
 ## One-time setup
 
@@ -114,35 +137,43 @@ No A record points at the instance and no port opens. Instead:
 # on the box
 cloudflared tunnel login                 # one-time browser auth
 cloudflared tunnel create sandesh-dev
-cloudflared tunnel route dns sandesh-dev <HOSTNAME>
+cloudflared tunnel route dns sandesh-dev api.sandesh.businessphonesystem.org
 ```
 
-`/etc/cloudflared/config.yml` forwards everything to the proxy:
+`/etc/cloudflared/config.yml` forwards everything to the proxy. The service is
+`localhost:80` — kamal-proxy's port, **not** the app container's 3451; the
+proxy is what applies the `/api` routing and the health check:
 
 ```yaml
 tunnel: <tunnel-id>
 credentials-file: /etc/cloudflared/<tunnel-id>.json
 ingress:
-  - hostname: <HOSTNAME>
+  - hostname: api.sandesh.businessphonesystem.org
     service: http://localhost:80
   - service: http_status:404
 ```
 
+The hostname here must match `proxy.hosts` in `apps/api/config/deploy.yml`
+exactly — kamal-proxy routes by `Host` header and 404s anything else.
+
 Run it as a service (`cloudflared service install`). The tunnel is outbound-only
 — it fits the same zero-ingress model as SSM.
 
-### 4. Fill in the placeholders
+### 4. Hostnames
 
-The `TODO(deploy)` markers, all trivially greppable:
+No `TODO(deploy)` markers remain — the values are filled in. What they are, and
+where each one lives:
 
-```bash
-grep -rn "TODO(deploy)" apps/api/config/deploy.yml
-```
+| Value | Where | Set to |
+|---|---|---|
+| API host | `proxy.hosts`, `apps/api/config/deploy.yml` | `api.sandesh.businessphonesystem.org` |
+| Web origin (CORS + invite/mailer links) | `WEB_ORIGIN` / `MAILER_HOST`, same file | `sandesh.businessphonesystem.org` |
+| API base URL for the browser | `ARG NEXT_PUBLIC_API_URL`, `apps/web/Dockerfile` | `https://api.sandesh.businessphonesystem.org/api` |
 
-- public hostname — twice in `apps/api/config/deploy.yml`
-- registry username — for manual deploys, the GitHub user owning the GHCR PAT
-  (scope: `write:packages`); the CI deploy authenticates with the workflow's
-  own `GITHUB_TOKEN` instead, so no PAT lives in GitHub secrets
+The registry username is the `sandesh-io` GitHub org. It matters only for
+manual deploys, where the GHCR PAT (scope: `write:packages`) belongs to that
+account; the CI deploy authenticates with the workflow's own `GITHUB_TOKEN`
+instead, so no PAT lives in GitHub secrets.
 
 ### 5. Secrets
 

@@ -28,6 +28,12 @@ module Whatsapp
       meta_id = @phone_number.meta_phone_number_id.presence
       token = @workspace.credentials.access_token
       return Result.new(ok: false, error: "This line has no Meta phone number ID yet.") if meta_id.nil?
+      # A simulated connection has no number at Meta to register, and its token
+      # is fabricated — calling the real endpoint with it would fail as a bogus
+      # token rather than as a demo. Mark the line usable instead, exactly as
+      # ConnectionSyncJob#sync_simulated does at connect time, so the mock and
+      # the real flow leave the row in the same shape.
+      return simulate unless @workspace.live?
       return Result.new(ok: false, error: "No access token for this workspace.") if token.blank?
 
       res = Meta::Graph.post("#{meta_id}/register",
@@ -45,6 +51,13 @@ module Whatsapp
       end
 
       Result.new(ok: false, error: "#{@phone_number.label}: #{res.error}")
+    end
+
+    private
+
+    def simulate
+      @phone_number.update!(registered_at: Time.current, meta_status: "CONNECTED")
+      Result.new(ok: true, error: nil)
     end
   end
 end

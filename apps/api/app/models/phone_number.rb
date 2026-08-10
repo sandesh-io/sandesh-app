@@ -10,6 +10,10 @@
 #              line no live conversation depends on
 class PhoneNumber < ApplicationRecord
   PURPOSES = %w[shared personal campaign].freeze
+  # Refused in both directions — deletion and retirement. Named here so the
+  # controller can answer before touching the row instead of provoking the
+  # callback just to read its message back.
+  DEFAULT_LINE_LOCKED = "The default line mirrors the workspace connection and can't be removed.".freeze
 
   belongs_to :workspace
   # Which WhatsApp Business Account this line hangs off — the node that holds
@@ -23,6 +27,11 @@ class PhoneNumber < ApplicationRecord
   # conversations and messages before it reaches this table (see Workspace).
   has_many :conversations, dependent: :restrict_with_error
   has_many :messages, dependent: :restrict_with_error
+
+  # Live lines. Sends resolve through this; the inbox and the settings list do
+  # NOT — a retired line still holds threads, and hiding it would hide the
+  # customer's own history.
+  scope :active, -> { where(deactivated_at: nil) }
 
   validates :meta_phone_number_id, uniqueness: true, allow_nil: true
   # Only the default line may lack a Meta id (mock/demo workspaces aren't
@@ -69,6 +78,34 @@ class PhoneNumber < ApplicationRecord
     display_name.presence || display_phone_number.presence || "Default line"
   end
 
+  def deactivated? = deactivated_at.present?
+
+  # The one question every send path asks. A retired line is readable, listable
+  # and still owns its threads — it just cannot originate another message.
+  def sendable? = deactivated_at.nil?
+
+  # Retire the line locally. Pairs with Whatsapp::NumberDeregistration: that
+  # call stops Meta accepting sends, this one stops Sandesh attempting them,
+  # and NEITHER touches a conversation or a message. Deleting the row to
+  # represent a Meta-side removal would take the customer's history with it.
+  #
+  # The default line is excluded for the same reason it can't be destroyed: it
+  # mirrors the workspace's legacy credential columns, and retiring it would
+  # leave the connection describing a line that no longer sends.
+  def deactivate!
+    return false if default_line?
+    return true if deactivated?
+
+    # A dead line must not keep the campaign slot. "Which line do campaigns
+    # leave from" has exactly one answer, enforced by a partial unique index —
+    # holding it from retirement would block the replacement the customer is
+    # retiring this line in order to add.
+    attributes = { deactivated_at: Time.current }
+    attributes[:purpose] = "shared" if purpose == "campaign"
+    update!(attributes)
+    true
+  end
+
   private
 
   def assigned_user_in_workspace
@@ -91,7 +128,7 @@ class PhoneNumber < ApplicationRecord
     return if destroyed_by_association # workspace teardown removes every line
     return unless default_line?
 
-    errors.add(:base, "The default line mirrors the workspace connection and can't be removed.")
+    errors.add(:base, DEFAULT_LINE_LOCKED)
     throw :abort
   end
 end

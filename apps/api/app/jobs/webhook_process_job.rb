@@ -8,8 +8,46 @@ class WebhookProcessJob < ApplicationJob
   # by the WABA id Meta puts in `entry.id` instead of by phone number — the
   # SECOND documented exception to "never resolve a workspace outside
   # current_user.workspace" (see CLAUDE.md). Field names and payload shapes
-  # verified against Meta's webhook reference on 2026-08-03.
-  ACCOUNT_FIELDS = %w[account_update phone_number_quality_update phone_number_name_update].freeze
+  # verified against Meta's webhook reference on 2026-08-03, and re-verified
+  # for the two additions on 2026-08-07.
+  ACCOUNT_FIELDS = %w[
+    account_update
+    account_review_update
+    business_capability_update
+    phone_number_quality_update
+    phone_number_name_update
+  ].freeze
+
+  # Template-level events. Routed by `message_template_id`, which is unique
+  # across Meta, not by the WABA id — so they never need the account lookup and
+  # can't land on the wrong tenant. Verified against Meta's reference 2026-08-07.
+  TEMPLATE_FIELDS = %w[
+    message_template_status_update
+    message_template_quality_update
+    template_category_update
+  ].freeze
+
+  # Meta's verdicts on a WABA policy review. Anything outside this list is a
+  # vocabulary we don't understand — recording it would put an unreadable string
+  # in front of the customer.
+  REVIEW_DECISIONS = %w[APPROVED REJECTED PENDING DEFERRED].freeze
+
+  # Meta's template quality vocabulary. UNKNOWN is a real value (score pending),
+  # not a missing one.
+  TEMPLATE_QUALITY_SCORES = %w[GREEN YELLOW RED UNKNOWN].freeze
+
+  # `max_daily_conversation_per_phone` is the deprecated integer form of the
+  # tier (removed February 2026) and Meta's own reference still shows a raw
+  # integer in the example payload for the replacement key. Normalising both
+  # into the TIER_* vocabulary keeps one column speaking one language.
+  CONVERSATION_CAP_TIERS = {
+    250 => "TIER_250",
+    1_000 => "TIER_1K",
+    2_000 => "TIER_2K",
+    10_000 => "TIER_10K",
+    100_000 => "TIER_100K",
+    -1 => "TIER_UNLIMITED"
+  }.freeze
 
   # The customer's WhatsApp account is no longer reachable through Sandesh:
   # they removed the app, offboarded, deleted the account, or Meta banned it.
@@ -31,13 +69,13 @@ class WebhookProcessJob < ApplicationJob
     unrouted = []
     Array(event.payload["entry"]).each do |entry|
       Array(entry["changes"]).each do |change|
-        if change["field"] == "message_template_status_update"
-          process_template_status(change["value"] || {})
+        if TEMPLATE_FIELDS.include?(change["field"])
+          process_template_change(change["field"], change["value"] || {}, entry_time(entry))
           next
         end
 
         if ACCOUNT_FIELDS.include?(change["field"])
-          process_account_change(entry["id"].to_s, change["field"], change["value"] || {})
+          process_account_change(entry["id"].to_s, change["field"], change["value"] || {}, entry_time(entry))
           next
         end
 
@@ -110,20 +148,102 @@ class WebhookProcessJob < ApplicationJob
   # Account-level events, routed by the WABA id in entry.id. No match → drop it:
   # these events name no phone number, so there is nothing to guess with, and
   # guessing a tenant here would flip the wrong customer's connection off.
-  def process_account_change(waba_id, field, value)
+  def process_account_change(waba_id, field, value, event_time)
     # Asset graph first, legacy column as fallback: a WABA connected before the
     # graph existed (or one whose backfill was skipped) still has to route, and
     # degrading to the old lookup is exactly the pre-graph behaviour. Both fail
     # closed — no match, no guess.
-    workspace = waba_id.presence &&
-                (Waba.find_by(waba_id: waba_id)&.workspace || Workspace.find_by(waba_id: waba_id))
+    waba = waba_id.presence && Waba.find_by(waba_id: waba_id)
+    workspace = waba&.workspace || (waba_id.presence && Workspace.find_by(waba_id: waba_id))
     return if workspace.nil?
+
+    # Matched by the legacy column: the row this workspace's credentials already
+    # resolve through is where its WABA-level facts belong. Still possibly nil —
+    # a pre-graph workspace with no row at all — and every handler that writes to
+    # the graph must tolerate that.
+    waba ||= workspace.primary_waba
 
     case field
     when "account_update" then apply_account_update(workspace, value)
+    when "account_review_update" then apply_account_review(workspace, waba, value, event_time)
+    when "business_capability_update" then apply_business_capability(workspace, waba, value, event_time)
     when "phone_number_quality_update" then apply_quality_update(workspace, value)
     when "phone_number_name_update" then apply_name_update(workspace, value)
     end
+  end
+
+  # Meta's clock for the event, not ours: queue latency and retries mean the
+  # order these land in says nothing about the order they happened in. Absent or
+  # zero → nil, and the caller degrades to last-write-wins (today's behaviour).
+  def entry_time(entry)
+    ts = entry["time"].to_i
+    ts.positive? ? Time.zone.at(ts) : nil
+  end
+
+  # True when this event predates the one already recorded on the row. Both
+  # anchors must be present to compare — an unanchored event can't be shown to
+  # be stale, and refusing it would drop the first real signal.
+  def stale?(recorded_at, event_time)
+    recorded_at.present? && event_time.present? && event_time < recorded_at
+  end
+
+  # The outcome of Meta's policy review of the whole WABA. Deliberately separate
+  # from business verification (MetaBusiness#verification_status): different
+  # axis, different failure, and inferring one from the other would tell a
+  # customer they're verified when Meta only means they aren't banned.
+  def apply_account_review(workspace, waba, value, event_time)
+    decision = value["decision"].to_s.upcase.presence
+    return unless REVIEW_DECISIONS.include?(decision)
+    return if stale?(waba&.account_review_at, event_time)
+
+    previous = waba&.account_review_status || workspace.account_review_status
+    waba&.update!(account_review_status: decision, account_review_at: event_time || Time.current)
+    # Dual-write: the workspaces columns are still authoritative back-compat and
+    # the connection card reads them (docs/ASSET_GRAPH.md step 3 is not done).
+    workspace.update!(account_review_status: decision)
+
+    return if decision == previous || decision == "APPROVED"
+
+    notify(workspace, "WhatsApp account review",
+           decision == "REJECTED" ?
+             "Meta rejected the review of your WhatsApp Business Account. Check WhatsApp Manager for the reason." :
+             "Meta is reviewing your WhatsApp Business Account (#{decision.downcase}).")
+  end
+
+  # Portfolio-level capability: how many conversations a day this account may
+  # start, and how many numbers it may hold. No display_phone_number in the
+  # payload — this describes the account, never one line.
+  def apply_business_capability(workspace, waba, value, event_time)
+    return if waba.nil? # pre-graph workspace: nowhere truthful to put this
+    return if stale?(waba.capability_updated_at, event_time)
+
+    tier = normalized_tier(value["max_daily_conversations_per_business"]) ||
+           normalized_tier(value["max_daily_conversation_per_phone"])
+    max_numbers = value["max_phone_numbers_per_waba"] || value["max_phone_numbers_per_business"]
+
+    updates = { messaging_tier: tier, max_phone_numbers: max_numbers&.to_i }.compact
+    return if updates.empty?
+
+    previous = waba.messaging_tier
+    waba.update!(updates.merge(capability_updated_at: event_time || Time.current))
+
+    # Only a real change is news, and only once the customer had a tier to
+    # compare against — the first sync is not a "limit change".
+    return unless tier && previous.present? && tier != previous
+
+    notify(workspace, "Messaging limit updated",
+           "Meta moved your WhatsApp Business Account to the #{tier} daily conversation limit.")
+  end
+
+  # Accepts both shapes Meta ships: the TIER_* string and the raw daily cap
+  # (deprecated February 2026, and still what the reference's own example
+  # payload shows). Anything else is an unknown vocabulary — drop it rather
+  # than store a number where the UI expects a tier.
+  def normalized_tier(raw)
+    return nil if raw.nil? || raw.to_s.strip.empty?
+    return raw.to_s if raw.to_s.start_with?("TIER_")
+
+    CONVERSATION_CAP_TIERS[raw.to_i]
   end
 
   def apply_account_update(workspace, value)
@@ -183,20 +303,159 @@ class WebhookProcessJob < ApplicationJob
     workspace.phone_numbers.detect { |n| n.display_phone_number.to_s.gsub(/\D/, "") == digits }
   end
 
-  def notify(workspace, title, body)
-    Notification.broadcast(workspace:, kind: "system", title:, body:, link: "/settings")
+  def notify(workspace, title, body, link: "/settings")
+    Notification.broadcast(workspace:, kind: "system", title:, body:, link:)
+  end
+
+  # Template events, routed by Meta's globally-unique message_template_id rather
+  # than by the WABA in entry.id — no match means the template belongs to another
+  # tenant or was deleted here, and there is nothing to guess with either way.
+  def process_template_change(field, value, event_time)
+    template = MessageTemplate.find_by(meta_template_id: value["message_template_id"].to_s) or return
+
+    case field
+    when "message_template_status_update" then apply_template_status(template, value)
+    when "message_template_quality_update" then apply_template_quality(template, value, event_time)
+    when "template_category_update" then apply_template_category(template, value, event_time)
+    end
   end
 
   # Meta's template review verdicts: {event, message_template_id, reason}.
-  # meta_template_id is Meta-globally unique, so the lookup is tenant-safe.
-  def process_template_status(value)
-    template = MessageTemplate.find_by(meta_template_id: value["message_template_id"].to_s) or return
+  def apply_template_status(template, value)
     status = Whatsapp::Templates::StatusMap.local_for(value["event"]) or return
 
     template.update!(
       status:,
       rejected_reason: %w[rejected paused].include?(status) ? value["reason"].presence : nil
     )
+  end
+
+  # Meta's own quality read on an approved template. RED templates get paused by
+  # Meta; YELLOW is the last warning before that, so both are worth interrupting
+  # the customer for. GREEN and UNKNOWN are recorded silently.
+  def apply_template_quality(template, value, event_time)
+    score = value["new_quality_score"].to_s.upcase.presence
+    return unless TEMPLATE_QUALITY_SCORES.include?(score)
+    return if stale?(template.quality_updated_at, event_time)
+
+    previous = template.quality_rating
+    record_meta_fact(template, quality_rating: score, quality_updated_at: event_time || Time.current)
+    return if score == previous || !%w[YELLOW RED].include?(score)
+
+    body = if score == "RED"
+      "Meta rated “#{template.name}” low quality. Templates left at this rating are paused by Meta and stop sending. Review who you're messaging and how often."
+    else
+      "Meta rated “#{template.name}” medium quality — recipients are blocking or reporting it. Keep sending at this rating and Meta will pause the template."
+    end
+    notify(template.workspace, "Template quality dropped", body, link: "/templates")
+  end
+
+  # Meta re-categorising a template is a billing event first and a compliance
+  # event second: MARKETING conversations cost more than UTILITY ones, and a
+  # template that becomes MARKETING inherits the opt-out obligation (AU Spam Act
+  # / UK PECR) that its old category never carried.
+  def apply_template_category(template, value, event_time)
+    return if stale?(template.category_updated_at, event_time)
+
+    # One field, two shapes. IMPENDING (~24h notice) carries `correct_category`
+    # — and there `new_category` still names what the template is TODAY, so
+    # writing it would record a change that has not happened. COMPLETED carries
+    # `previous_category` instead, and there `new_category` is the new truth.
+    if (correct = normalized_category(value["correct_category"]))
+      apply_impending_category(template, correct, value["category_update_timestamp"], event_time)
+    else
+      apply_completed_category(template, value, event_time)
+    end
+  end
+
+  def apply_impending_category(template, correct, timestamp, event_time)
+    return if correct == template.category # Meta announcing the category it already is
+
+    at = timestamp.to_i.positive? ? Time.zone.at(timestamp.to_i) : nil
+    return if template.pending_category == correct && template.pending_category_at == at
+
+    # Deliberately does NOT advance category_updated_at. That column is compared
+    # against Meta's clock, and an unanchored announcement would stamp OUR
+    # processing time into it — then the real COMPLETED event, carrying Meta's
+    # earlier timestamp, would be dropped as stale and the row would claim a
+    # category the customer is no longer billed at. pending_category_at already
+    # records what this event said.
+    record_meta_fact(template, pending_category: correct, pending_category_at: at)
+
+    when_clause = at ? " on #{at.to_fs(:long)}" : " within about 24 hours"
+    notify(template.workspace, "Template category changing",
+           "Meta will move “#{template.name}” from #{template.category} to #{correct}#{when_clause}. " \
+           "#{billing_note(template, template.category, correct)}#{opt_out_note(template, correct)}",
+           link: "/templates")
+  end
+
+  def apply_completed_category(template, value, event_time)
+    new_category = normalized_category(value["new_category"]) or return
+    # Nothing to record and nothing to say: the row already reads this way and no
+    # announced change is outstanding. This is the redelivery path.
+    return if new_category == template.category && template.pending_category.nil?
+
+    # Compared against OUR row, not Meta's `previous_category`: our category is
+    # what this customer's campaign estimates were actually priced from.
+    previous = template.category
+    record_meta_fact(template, category: new_category, pending_category: nil, pending_category_at: nil,
+                               category_updated_at: event_time || Time.current)
+    return if new_category == previous
+
+    notify(template.workspace, "Template re-categorised by Meta",
+           "Meta moved “#{template.name}” from #{previous} to #{new_category}. " \
+           "#{billing_note(template, previous, new_category)}#{opt_out_note(template, new_category)}",
+           link: "/templates")
+  end
+
+  # What the change costs. Priced per MESSAGE, not per conversation — Meta
+  # retired conversation-based pricing in July 2025 and MessageRate is per
+  # message. Only campaigns that have not started are still re-pricable, so only
+  # those get named; a half-sent blast is past the point of acting on.
+  def billing_note(template, from, to)
+    direction = if to == "MARKETING" then "cost more than"
+    elsif from == "MARKETING" then "cost less than"
+    else "are priced differently to"
+    end
+
+    pending = template.campaigns.where(status: "scheduled").count
+    outstanding = pending.positive? ? " #{pending} scheduled campaign#{'s' unless pending == 1} using it #{pending == 1 ? 'has' : 'have'} not gone out yet." : ""
+    "#{to} messages #{direction} #{from} ones, so your campaign estimates change.#{outstanding}"
+  end
+
+  # A template that becomes MARKETING must carry a working unsubscribe — Meta
+  # requires it and AU Spam Act s18 / UK PECR reg 22(3)(c) require it
+  # independently of Meta. Our own validation enforces this on templates we
+  # author; one Meta re-categorises into MARKETING bypasses that entirely.
+  #
+  # The copy names WhatsApp Manager on purpose: an approved template can't be
+  # edited here, and editing only our local copy would change nothing about what
+  # Meta actually renders while silently satisfying our own check.
+  def opt_out_note(template, new_category)
+    return "" unless new_category == "MARKETING" && !template.opt_out_present?
+
+    " It carries no unsubscribe, which marketing messages must — Sandesh will hold campaigns using it until one is added " \
+    "in WhatsApp Manager (the template needs re-approval after editing) and your templates are re-synced."
+  end
+
+  def normalized_category(raw)
+    category = raw.to_s.upcase.presence
+    return category if MessageTemplate::CATEGORIES.include?(category)
+
+    # A category we don't have a column value for. Dropping it silently keeps the
+    # old rate on the row with nothing to explain the invoice, so leave a trace.
+    Rails.logger.warn("WebhookProcessJob: unrecognised template category #{raw.inspect}") if category
+    nil
+  end
+
+  # Meta reporting a fact about a template it has already approved. Written with
+  # update_columns deliberately: our model validations govern what WE may author,
+  # not what Meta reports back about its own decision. Re-categorisation into
+  # MARKETING is exactly where the two disagree — a body with no opt-out line
+  # fails validation, and refusing the write would leave the row claiming a
+  # category the customer is no longer billed at while wedging the retry loop.
+  def record_meta_fact(template, attrs)
+    template.update_columns(attrs.merge(updated_at: Time.current))
   end
 
   # WhatsApp-level marketing opt-out: Meta fails the send and tells us the user

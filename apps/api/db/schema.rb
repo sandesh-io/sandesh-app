@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_08_06_120000) do
+ActiveRecord::Schema[8.1].define(version: 2026_08_07_170000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -299,6 +299,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_08_06_120000) do
     t.text "body", null: false
     t.jsonb "buttons", default: [], null: false
     t.string "category", null: false
+    t.datetime "category_updated_at"
     t.datetime "created_at", null: false
     t.string "footer_text"
     t.string "header_text"
@@ -306,7 +307,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_08_06_120000) do
     t.string "language", default: "en", null: false
     t.string "meta_template_id"
     t.string "name", null: false
+    t.string "pending_category"
+    t.datetime "pending_category_at"
     t.string "quality_rating", default: "UNKNOWN", null: false
+    t.datetime "quality_updated_at"
     t.text "rejected_reason"
     t.jsonb "sample_values", default: [], null: false
     t.string "status", default: "draft", null: false
@@ -358,7 +362,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_08_06_120000) do
     t.bigint "workspace_id", null: false
     t.index ["meta_business_id"], name: "index_meta_businesses_on_meta_business_id", unique: true
     t.index ["workspace_id"], name: "index_meta_businesses_on_workspace_id"
-    t.check_constraint "verification_status::text = ANY (ARRAY['unknown'::character varying, 'not_verified'::character varying, 'pending'::character varying, 'verified'::character varying, 'failed'::character varying]::text[])", name: "meta_businesses_verification_status_check"
+    t.check_constraint "verification_status::text = ANY (ARRAY['unknown'::character varying, 'expired'::character varying, 'failed'::character varying, 'ineligible'::character varying, 'not_verified'::character varying, 'pending'::character varying, 'pending_need_more_info'::character varying, 'pending_submission'::character varying, 'rejected'::character varying, 'revoked'::character varying, 'verified'::character varying]::text[])", name: "meta_businesses_verification_status_check"
   end
 
   create_table "meta_user_requests", force: :cascade do |t|
@@ -401,9 +405,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_08_06_120000) do
     t.bigint "assigned_user_id"
     t.string "code_verification_status"
     t.datetime "created_at", null: false
+    t.datetime "deactivated_at"
     t.string "display_name"
     t.string "display_phone_number"
     t.string "messaging_tier"
+    t.jsonb "meta_business_profile", default: {}, null: false
     t.string "meta_phone_number_id"
     t.string "meta_status"
     t.string "name_status"
@@ -411,6 +417,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_08_06_120000) do
     t.string "quality_rating"
     t.datetime "registered_at"
     t.datetime "updated_at", null: false
+    t.string "verification_code_method"
+    t.datetime "verification_requested_at"
     t.bigint "waba_id"
     t.bigint "workspace_id", null: false
     t.index ["assigned_user_id"], name: "index_phone_numbers_on_assigned_user_id"
@@ -419,6 +427,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_08_06_120000) do
     t.index ["workspace_id"], name: "index_phone_numbers_on_workspace_id"
     t.index ["workspace_id"], name: "index_phone_numbers_one_campaign_line", unique: true, where: "((purpose)::text = 'campaign'::text)"
     t.check_constraint "purpose::text = ANY (ARRAY['shared'::character varying, 'personal'::character varying, 'campaign'::character varying]::text[])", name: "phone_numbers_purpose_check"
+    t.check_constraint "verification_code_method IS NULL OR (verification_code_method::text = ANY (ARRAY['SMS'::character varying, 'VOICE'::character varying]::text[]))", name: "phone_numbers_verification_code_method_check"
   end
 
   create_table "segments", force: :cascade do |t|
@@ -452,18 +461,25 @@ ActiveRecord::Schema[8.1].define(version: 2026_08_06_120000) do
 
   create_table "wabas", force: :cascade do |t|
     t.text "access_token"
+    t.datetime "account_review_at"
     t.string "account_review_status"
+    t.datetime "capability_updated_at"
     t.datetime "connected_at"
     t.text "connection_error"
     t.string "connection_status", default: "not_connected", null: false
     t.datetime "created_at", null: false
     t.string "currency"
+    t.datetime "disconnected_at"
+    t.integer "max_phone_numbers"
+    t.string "messaging_tier"
     t.bigint "meta_business_id"
     t.string "meta_system_user_id"
     t.string "name"
     t.boolean "primary", default: true, null: false
+    t.datetime "reconnected_at"
     t.datetime "subscribed_at"
     t.string "timezone_id"
+    t.datetime "token_checked_at"
     t.string "token_source", default: "embedded_signup", null: false
     t.datetime "token_verified_at"
     t.datetime "updated_at", null: false
@@ -498,6 +514,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_08_06_120000) do
     t.text "connection_error"
     t.string "connection_status", default: "not_connected", null: false
     t.datetime "created_at", null: false
+    t.datetime "disconnected_at"
     t.boolean "force_mock", default: false, null: false
     t.string "inbox_visibility", default: "shared", null: false
     t.string "meta_business_id"
@@ -508,6 +525,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_08_06_120000) do
     t.string "name", null: false
     t.string "phone_number_id"
     t.string "quality_rating", default: "GREEN", null: false
+    t.datetime "reconnected_at"
     t.datetime "suspended_at"
     t.string "token_source", default: "manual", null: false
     t.datetime "token_verified_at"

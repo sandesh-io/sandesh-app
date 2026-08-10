@@ -175,4 +175,44 @@ RSpec.describe Workspace do
     expect(pin).to match(/\A\d{6}\z/)
     expect(workspace.two_step_pin!).to eq(pin)
   end
+
+  # Meta rates quality per LINE. The workspaces column is a single-number-era
+  # leftover, and the dashboard must never be able to contradict the line table
+  # underneath it.
+  describe "#derived_quality_rating" do
+    let(:workspace) { create(:workspace) }
+
+    def line(rating, registered: true)
+      create(:phone_number, workspace:, quality_rating: rating,
+                            registered_at: registered ? Time.current : nil)
+    end
+
+    it "takes the worst rating across the registered lines" do
+      line("GREEN")
+      line("RED")
+      line("YELLOW")
+
+      expect(workspace.derived_quality_rating).to eq("RED")
+    end
+
+    it "ignores lines that cannot send — an unregistered number rates nothing the customer is doing" do
+      line("GREEN")
+      line("RED", registered: false)
+
+      expect(workspace.derived_quality_rating).to eq("GREEN")
+    end
+
+    it "says UNKNOWN rather than inventing a rating when Meta has rated nothing" do
+      line(nil)
+
+      expect(workspace.derived_quality_rating).to eq("UNKNOWN")
+    end
+
+    it "contradicts the stale column rather than repeating it" do
+      workspace.update!(quality_rating: "GREEN") # the leftover, still written elsewhere
+      line("RED")
+
+      expect(workspace.derived_quality_rating).to eq("RED")
+    end
+  end
 end

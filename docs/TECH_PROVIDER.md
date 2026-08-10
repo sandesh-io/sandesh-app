@@ -143,12 +143,91 @@ webhook. Any of them flips `connection_status` to `connection_lost` and notifies
 the owner; **credentials stay on the row**, so reconnecting never costs the
 customer their contacts, conversations or templates.
 
-One thing did not resolve: the deauthorize callback carries a Facebook *user*
-id, while Embedded Signup only exposes a system-user id (`debug_token`'s
-`user_id`, stored as `meta_system_user_id`). Whether the two can ever be matched
-is unverified, so `MetaUserRequest` deauthorize records are still not linked to
-a workspace, and connection loss is detected from the three signals above rather
-than from that callback.
+### Customer-initiated disconnect
+
+The deliberate counterpart to a loss. `DELETE /v1/connection` (owner-only) runs
+[`Connections::Disconnect`](../apps/api/app/services/connections/disconnect.rb):
+`DELETE /{waba-id}/subscribed_apps` so Meta stops delivering webhooks for an
+account we no longer serve, then the token is cleared and
+`connection_status` becomes `disconnected`.
+
+- **Data is kept.** Contacts, threads, templates, messages and lines all stay.
+  Disconnecting is "stop sending on my behalf", not "delete my account" — that
+  is a separate request with its own flow. The WABA and phone ids stay too, so
+  reconnecting lands on the same rows rather than creating a second WABA.
+- **Meta's answer is reported, not enforced.** The usual reason to press
+  Disconnect is a connection that is already broken, so the local disconnect
+  always happens even if the unsubscribe fails; the response carries
+  `meta_unsubscribed`.
+- `disconnected` is **not** `connection_lost`. One is a decision and needs no
+  alarm, the other is a failure that does. Nothing lifts `disconnected` except
+  connecting again — the health probe and `Workspace#connection_restored!` only
+  ever clear `connection_lost`, so a stale probe cannot undo the customer's
+  choice.
+
+### Proactive detection
+
+All three signals above are *reactive*: each needs the customer to already be
+doing something, and two of them mean messages are failing right now. Since
+there is no published expiry to schedule against, the probe itself is the
+signal — [`ConnectionHealthJob`](../apps/api/app/jobs/connection_health_job.rb)
+runs daily and asks Meta two questions per WABA through
+[`Whatsapp::ConnectionHealth`](../apps/api/app/services/whatsapp/connection_health.rb):
+
+| Call | Answers | Why both |
+|---|---|---|
+| `GET /debug_token` (app token) | is the token itself still valid? | Authenticated as the *app*, so it answers even when the customer's token is dead |
+| `GET /{waba-id}?fields=id` (customer token) | does the token still reach this account? | A token survives the customer removing Sandesh from their business; its reach doesn't, and `debug_token` would still say `is_valid` |
+
+The bar for flagging a loss is **positive evidence** — `is_valid: false`, or
+error code 190 / 200 / 10 — never absence of success. A timeout, a 500 or a rate
+limit records `unknown` and leaves the status alone: flipping a working
+connection to "connection lost" because Meta blipped would stop that workspace's
+campaigns and send the customer back through onboarding for nothing.
+
+The probe is symmetric. A round trip that works clears a `connection_lost` the
+customer already fixed, so the banner can't outlive the problem. Notification
+fires once per *transition*, not once per probe.
+
+Per WABA, not per workspace: a second WABA is its own account with its own
+token, so its failure moves its own row and leaves the primary connection
+alone. The primary WABA and the legacy `workspaces` columns describe the same
+connection, so `Workspace#connection_lost!` owns both (it dual-writes).
+
+### The deauthorize callback and who it names (G11)
+
+The deauthorize and data-deletion callbacks carry a Facebook *user* id in their
+`signed_request`; Embedded Signup gives us `debug_token`'s `user_id`, stored as
+`meta_system_user_id`. **These are different id spaces.** The callback names a
+*person* who removed the app (an app-scoped id for that human), while a business
+integration system user token's `user_id` identifies the *system user* Meta
+created for the connection — an entity, not a human. Nothing in Meta's docs
+promises the two ever coincide, and there is no documented endpoint that maps
+one to the other.
+
+So the linkage is attempted, never assumed. `MetaUserRequest.workspace_for`
+matches the callback's id against `workspaces.meta_system_user_id` and
+`wabas.meta_system_user_id`, and acts **only on exactly one hit** — two
+candidates is "we don't know whose this is", the same fail-closed rule webhook
+routing follows. On a match,
+[`Meta::UserRequestResolver`](../apps/api/app/services/meta/user_request_resolver.rb)
+attaches the workspace and, for a deauthorization, flips `connection_status` to
+`connection_lost` and notifies the owner: an app that was removed is a dead
+token by definition. Requests that arrived before the customer connected are
+re-tried whenever an Embedded Signup run records a new id (`.drain`) — but a
+callback older than the connection's own `token_verified_at` links without
+acting, since it describes a token that no longer exists.
+
+When nothing matches, the row stays unlinked and the receipt still stands. That
+backlog is visible and answerable at `GET /admin/meta_requests`, where an
+operator attaches the workspace by hand (the raw Meta payload is all there is to
+identify them by) and closes the request. **A deletion request nobody can answer
+is an App Review problem**, so unresolvable has to be a state someone reaches
+deliberately rather than a queue nobody can see.
+
+The three reactive signals and the daily probe remain the detection mechanism
+for connection loss. This callback is a fourth signal when it happens to
+resolve, never the one the design depends on.
 
 ## Limits and deadlines
 

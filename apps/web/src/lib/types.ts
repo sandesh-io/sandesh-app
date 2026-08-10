@@ -176,7 +176,8 @@ export interface Summary {
   /** "unowned" = conversations nobody has claimed; "yours" = your own open threads, on a private inbox. */
   needs_attention_kind: "unowned" | "yours";
   daily_activity: { date: string; label: string; count: number }[];
-  quality_rating: "GREEN" | "YELLOW" | "RED";
+  /** Derived from the lines; "UNKNOWN" when no registered line has been rated yet. */
+  quality_rating: "GREEN" | "YELLOW" | "RED" | "UNKNOWN";
   mode: "mock" | "live";
   recent_campaigns: Pick<Campaign, "id" | "name" | "status" | "created_at" | "counts">[];
 }
@@ -218,6 +219,19 @@ export interface Connection {
   account_review_status: string;
   waba_id: string;
   business_phone_number: string;
+
+  /** Meta's verification of the BUSINESS — a different axis from account_review_status. */
+  business_verification_status: string;
+  business_verification_label: string;
+  /** Meta is waiting on the customer, not the other way round. */
+  business_verification_action_required: boolean;
+
+  /** null until Meta has actually told us — never a guessed default. */
+  messaging_tier: string | null;
+  messaging_tier_label: string | null;
+  max_phone_numbers: number | null;
+
+  /** Derived: worst rating across registered lines, so it can't contradict the line table. */
   quality_rating: "GREEN" | "YELLOW" | "RED" | "UNKNOWN";
 
   mode: "mock" | "live";
@@ -236,7 +250,6 @@ export interface Connection {
 
 export interface Settings extends Connection {
   phone_number_id: string;
-  messaging_tier: string;
   auto_reply_enabled: boolean;
   business_profile: string;
   auto_reply_rules: AutoReplyRule[];

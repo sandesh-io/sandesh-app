@@ -1,10 +1,8 @@
-require "net/http"
-
 module V1
   # The workspace's link to the WhatsApp Business Platform: how it gets made
   # (Embedded Signup), and how the UI checks it still works.
   class ConnectionController < ApplicationController
-    before_action :require_owner!, only: %i[embedded_signup simulate]
+    before_action :require_owner!, only: %i[embedded_signup simulate disconnect]
 
     # GET /v1/connection — what the onboarding gate and the connection card
     # need, without pulling the whole Settings payload.
@@ -36,38 +34,31 @@ module V1
       render_connection(Meta::MockEmbeddedSignup.call(workspace: current_workspace))
     end
 
+    # POST /v1/connection/verify — the "Check connection" button. One live round
+    # trip, and the same definition of a connection loss the daily probe uses
+    # (Connections::Verify → Whatsapp::ConnectionHealth.token_failure?).
     def verify
-      ws = current_workspace
-      creds = ws.credentials
-      unless creds.configured?
-        return render json: { ok: false, detail: "Not connected — add your WhatsApp credentials first." }
-      end
+      result = Connections::Verify.call(current_workspace)
 
-      uri = URI("https://graph.facebook.com/#{creds.graph_version}/#{creds.phone_number_id}?fields=display_phone_number,verified_name,quality_rating")
-      req = Net::HTTP::Get.new(uri)
-      req["Authorization"] = "Bearer #{creds.access_token}"
-      res = Net::HTTP.start(uri.hostname, uri.port, use_ssl: true, open_timeout: 5, read_timeout: 10) { |http| http.request(req) }
-      json = JSON.parse(res.body) rescue {}
-
-      if res.is_a?(Net::HTTPSuccess)
-        updates = { business_phone_number: json["display_phone_number"], token_verified_at: Time.current }.compact
-        updates[:quality_rating] = json["quality_rating"] if Workspace::QUALITY_RATINGS.include?(json["quality_rating"])
-        # A successful round trip is proof the connection recovered — this is the
-        # button someone presses after reconnecting, so it has to clear the alarm.
-        if ws.connection_status == "connection_lost"
-          updates[:connection_status] = "connected"
-          updates[:connection_error] = nil
-        end
-        ws.update!(updates)
-        render json: { ok: true, phone: json["display_phone_number"], name: json["verified_name"], quality_rating: json["quality_rating"] }
+      if result.ok?
+        render json: { ok: true, phone: result.phone, name: result.name, quality_rating: result.quality_rating }
       else
-        detail = json.dig("error", "message") || "HTTP #{res.code}"
-        expired = detail.match?(/expired|invalid|OAuth/i)
-        ws.connection_lost!(detail) if expired
-        render json: { ok: false, detail:, token_expired: expired }
+        render json: { ok: false, detail: result.detail, token_expired: result.token_expired }
       end
-    rescue Timeout::Error, SystemCallError, OpenSSL::SSL::SSLError => e
-      render json: { ok: false, detail: "Network error reaching WhatsApp: #{e.class}" }
+    end
+
+    # DELETE /v1/connection — "Disconnect WhatsApp". Owner-only and deliberate:
+    # Meta stops delivering webhooks, the token is cleared, and every contact,
+    # thread and template stays exactly where it is.
+    def disconnect
+      result = Connections::Disconnect.call(current_workspace)
+      unless result.ok?
+        return render json: { error: result.error }.merge(Connections::Serializer.call(current_workspace.reload)),
+                      status: :unprocessable_entity
+      end
+
+      render json: Connections::Serializer.call(current_workspace.reload)
+                     .merge(meta_unsubscribed: result.meta_unsubscribed)
     end
 
     private

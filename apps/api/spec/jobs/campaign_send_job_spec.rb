@@ -30,6 +30,17 @@ RSpec.describe CampaignSendJob do
     expect(message.status).to eq("sent")
   end
 
+  # Same kill-switch shape as a suspended workspace or a blocked template: the
+  # pinned line was retired mid-blast, so Meta would refuse everything left.
+  it "sends nothing once the pinned line is retired mid-blast" do
+    line = create(:phone_number, workspace:)
+    campaign.update!(phone_number: line)
+    line.deactivate!
+
+    expect { described_class.perform_now(campaign.id, contact.id) }.not_to change(Message, :count)
+    expect(campaign.reload).to have_attributes(sent_count: 0, status: "sending")
+  end
+
   it "is idempotent — a retry does not send twice" do
     described_class.perform_now(campaign.id, contact.id)
     expect { described_class.perform_now(campaign.id, contact.id) }.not_to change(Message, :count)
