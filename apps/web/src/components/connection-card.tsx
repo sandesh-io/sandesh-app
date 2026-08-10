@@ -22,7 +22,8 @@ export const PURPOSE_BADGE: Record<PhoneNumberPurpose, "default" | "info" | "acc
 
 type Variant = "success" | "warning" | "danger" | "info" | "default" | "accent";
 
-const QUALITY_BADGE: Record<string, Variant> = {
+/** Shared with the Numbers list in Settings so a rating never gets two colours. */
+export const QUALITY_BADGE: Record<string, Variant> = {
   GREEN: "success",
   YELLOW: "warning",
   RED: "danger",
