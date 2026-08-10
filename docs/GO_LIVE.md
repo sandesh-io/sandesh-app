@@ -50,8 +50,10 @@ host, and both must be live before App Review will pass:
 - **Deauthorize Callback URL:** `https://<public-host>/meta/deauthorize`
 - **Data Deletion Request URL:** `https://<public-host>/meta/data-deletion`
 
-On the deployed stack the API is mounted at `/api` behind a shared proxy, so
-`<public-host>` there is `<domain>/api` — e.g. `https://<domain>/api/meta/deauthorize`.
+On the deployed stack the API has its own subdomain and kamal-proxy mounts it
+at `/api`, so `<public-host>` there is
+`api.sandesh.businessphonesystem.org/api` — e.g.
+`https://api.sandesh.businessphonesystem.org/api/meta/deauthorize`.
 See [`DEPLOY.md`](DEPLOY.md). A local tunnel points straight at `:3451` and
 takes no prefix.
 
@@ -101,8 +103,12 @@ SMTP_PORT=587
 SMTP_USERNAME=<username / api key id>
 SMTP_PASSWORD=<password / api key>
 MAIL_FROM=Sandesh <no-reply@yourdomain>
-WEB_ORIGIN=https://app.yourdomain      # invite links point here
+WEB_ORIGIN=https://sandesh.businessphonesystem.org   # the WEB app's origin
 ```
+
+`WEB_ORIGIN` is the **web** app's origin, never the API subdomain. It does
+double duty: invite and mailer links point at it, and `cors.rb` allows exactly
+this one origin — set it wrong and the browser blocks every API call.
 
 Delivery goes live once address + username + password all resolve. Until then
 development writes each message to `apps/api/tmp/mails/` instead of sending, so
@@ -125,7 +131,9 @@ webhook. The endpoint is `POST /webhooks/whatsapp` on the API (`:3451`).
    `cloudflared tunnel --url http://localhost:3451` or `ngrok http 3451`.
 2. Meta app → **WhatsApp → Configuration → Webhook**:
    - Callback URL: `https://<public-host>/webhooks/whatsapp` — on the deployed
-     stack that is `https://<domain>/api/webhooks/whatsapp` (see `DEPLOY.md`)
+     stack that is
+     `https://api.sandesh.businessphonesystem.org/api/webhooks/whatsapp`
+     (see `DEPLOY.md`)
    - Verify token: exactly your `WHATSAPP_VERIFY_TOKEN`
 3. Click **Verify and save** — Meta performs the handshake against the API.
 4. Under **Webhook fields**, subscribe to **messages** and

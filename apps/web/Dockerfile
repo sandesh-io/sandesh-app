@@ -1,13 +1,20 @@
 # Production image for the Sandesh web app. Build context is apps/web.
 #
-#   docker build -t sandesh-web --build-arg NEXT_PUBLIC_API_URL=/api apps/web
+#   docker build -t sandesh-web apps/web
 #   docker run --rm -p 3450:3450 sandesh-web
 #
 # NEXT_PUBLIC_API_URL is inlined into the client bundle at build time
-# (src/lib/api.ts), so it is a build arg, never a runtime env var. The default
-# is a same-origin prefix: the edge strips /api and forwards to the API. Keeping
-# it relative means the public hostname never enters the image, so a changed
-# tunnel or domain does not force a rebuild.
+# (src/lib/api.ts, src/lib/admin-api.ts), so it is a build arg, never a runtime
+# env var — an edge host that injects it as a runtime variable will have no
+# effect on an already-built bundle.
+#
+# The API lives on its own subdomain (the Cloudflare tunnel's destination), so
+# the value is absolute and the browser is genuinely cross-origin: the API must
+# allow this app's origin via WEB_ORIGIN (apps/api/config/deploy.yml). The /api
+# path segment stays because kamal-proxy still routes and strips it.
+#
+# Changing the API hostname therefore requires a web rebuild, not just an env
+# change. Override per environment with --build-arg NEXT_PUBLIC_API_URL=...
 
 ARG NODE_VERSION=22
 FROM docker.io/library/node:$NODE_VERSION-slim AS base
@@ -24,7 +31,7 @@ RUN npm ci
 
 FROM base AS build
 
-ARG NEXT_PUBLIC_API_URL="/api"
+ARG NEXT_PUBLIC_API_URL="https://api.sandesh.businessphonesystem.org/api"
 ENV NEXT_PUBLIC_API_URL="$NEXT_PUBLIC_API_URL" \
     NODE_ENV="production"
 
