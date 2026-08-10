@@ -391,6 +391,22 @@ export interface PhoneNumbersResponse {
   campaign_phone_number_id: number | null;
 }
 
+/** How Meta delivers the verification code to the line. */
+export type VerificationCodeMethod = "SMS" | "VOICE";
+
+/**
+ * POST /v1/phone_numbers/:id/request_code and .../verify_code.
+ *
+ * Both return the whole line, and so does the 422 — a failed step usually still
+ * moved state (a code went out, or verification landed and only registration
+ * failed), so the flow redraws from this payload rather than from what it
+ * believed the line was a moment ago.
+ */
+export interface PhoneNumberVerification extends PhoneNumber {
+  /** A simulated WhatsApp Business Account: nothing reaches a real phone. */
+  simulated: boolean;
+}
+
 /** The line a conversation lives on — every row and detail carries it. */
 export interface ConversationLine {
   id: number;
