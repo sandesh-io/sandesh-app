@@ -9,8 +9,9 @@
 # Net::SSH (Kamal) and the docker CLI (remote builder) reach the box without a
 # public port 22. Kamal itself knows nothing about AWS. See docs/DEPLOY.md.
 #
-# VALUES TO REPLACE BEFORE GOING LIVE (marked TODO(deploy)): the public
-# hostname (twice here) and the registry username.
+# Two DIFFERENT hostnames appear below and must not be confused: `proxy.hosts`
+# is the API's own subdomain (the Cloudflare tunnel's destination), while
+# WEB_ORIGIN/MAILER_HOST name the host the Next.js app is served on.
 
 service: sandesh-api
 image: sandesh-io/sandesh-api
@@ -38,27 +39,36 @@ servers:
         RAILS_MAX_THREADS: 6
 
 # The API is the ONLY service on this box — the web app ships to an edge host
-# (Cloudflare or similar), not here. TLS terminates at the Cloudflare edge
-# (tunnel ingress), so ssl stays false. The /api prefix is kept deliberately:
-# if the edge routes HOST/api/* to the tunnel and serves the web app on the
-# same hostname, the browser stays same-origin (NEXT_PUBLIC_API_URL=/api, no
-# CORS) exactly as before. `strip_path_prefix` defaults to true, so the browser
-# calls https://HOST/api/v1/... and Rails sees /v1/....
+# (Cloudflare or similar), not here. A Cloudflare tunnel publishes the host
+# below and delivers plain HTTP to kamal-proxy's port 80, so TLS terminates at
+# the edge and ssl stays false here.
+#
+# The API lives on its own subdomain, so the browser IS cross-origin: the web
+# app sets NEXT_PUBLIC_API_URL to the absolute base below and CORS must allow
+# WEB_ORIGIN (config/initializers/cors.rb allows exactly one origin).
+#
+# The /api prefix is kept on top of that subdomain. `strip_path_prefix` means
+# the caller hits https://HOST/api/v1/... and Rails sees /v1/...; anything
+# outside /api/* 404s at the proxy before it reaches the app.
 #
 # Consequence for Meta: the webhook callback URL is https://HOST/api/webhooks/whatsapp
 # and the Embedded Signup callbacks are https://HOST/api/meta/... (docs/GO_LIVE.md).
 proxy:
   ssl: false
-  host: sandesh.example.com # TODO(deploy): public hostname
+  hosts:
+    - api.sandesh.businessphonesystem.org
   path_prefix: /api
   # kamal-proxy strips the prefix before forwarding (its default; stated here
   # because the whole /api ↔ Rails-routes mapping hangs off it).
   strip_path_prefix: true
-  # Without an explicit false, kamal-proxy trusts client-sent X-Forwarded-*
-  # headers on any service that has TLS off — and TLS here is off only because
-  # the certificate is owned by the root service. The proxy terminates the real
-  # connection, so it must generate those headers, not relay the client's.
-  forward_headers: false
+  # The client's real IP arrives only in X-Forwarded-For from cloudflared, so
+  # the proxy must relay that header rather than overwrite it with the docker
+  # gateway address — otherwise every caller shares one bucket in the per-IP
+  # login/signup throttles (V1::AuthController) and locks the rest out.
+  # Safe because the box has ZERO inbound security-group rules: cloudflared is
+  # the only thing that can reach port 80, and ActionDispatch::RemoteIp takes
+  # the rightmost non-trusted entry, so a client-spoofed prefix never wins.
+  forward_headers: true
   # Thruster's port from the Dockerfile; it starts Puma on 3000 behind itself.
   app_port: 3451
   healthcheck:
@@ -75,7 +85,7 @@ retain_containers: 2
 
 registry:
   server: ghcr.io
-  username: sandesh-io # TODO(deploy): GitHub user owning the PAT
+  username: sandesh-io
   password:
     - KAMAL_REGISTRY_PASSWORD
 
@@ -108,11 +118,11 @@ env:
     # the Graph API busy without growing the Ruby heap.
     GOOD_JOB_MAX_THREADS: 2
 
-    # Public origin. Invite links and mailer URLs point here; CORS allows it
-    # (harmless — same-origin path routing means the browser never sends a
-    # cross-origin request in this topology).
-    WEB_ORIGIN: https://sandesh.example.com # TODO(deploy): public hostname
-    MAILER_HOST: sandesh.example.com # TODO(deploy): public hostname
+    # The WEB app's origin, NOT this API's host. Invite links and mailer URLs
+    # point here, and cors.rb allows exactly this one origin — a wrong value
+    # blocks every browser call the app makes.
+    WEB_ORIGIN: https://sandesh.businessphonesystem.org
+    MAILER_HOST: sandesh.businessphonesystem.org
 
     WHATSAPP_GRAPH_VERSION: v25.0
     # META_APP_ID: ""          # Embedded Signup; the secret is below
