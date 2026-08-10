@@ -391,6 +391,37 @@ export interface PhoneNumbersResponse {
   campaign_phone_number_id: number | null;
 }
 
+/**
+ * The profile a customer sees when they tap the business name in a WhatsApp
+ * chat. Meta scopes it to the PHONE NUMBER, so every line carries its own —
+ * GET/PATCH /v1/phone_numbers/:id/profile, both owner-only.
+ *
+ * NOT `Settings["business_profile"]`. That one is free text the owner writes
+ * for the AI responder, it never leaves Sandesh, and Meta never sees it. The
+ * names collide; the two are unrelated.
+ *
+ * Every field is optional because Meta returns only what is set. Values are
+ * never validated here: Meta owns the limits and the `vertical` vocabulary,
+ * both of which move, and a stale local copy of either would reject profiles
+ * Meta would have accepted.
+ */
+export interface LineBusinessProfile {
+  about?: string | null;
+  address?: string | null;
+  description?: string | null;
+  email?: string | null;
+  websites?: string[] | null;
+  /** Meta's business-category enum, e.g. "RETAIL". The vocabulary changes. */
+  vertical?: string | null;
+  /** Read-only: setting the picture needs Meta's resumable-upload flow. */
+  profile_picture_url?: string | null;
+}
+
+/** Both the read and the write return the profile Meta actually holds. */
+export interface LineBusinessProfileResponse {
+  profile: LineBusinessProfile;
+}
+
 /** How Meta delivers the verification code to the line. */
 export type VerificationCodeMethod = "SMS" | "VOICE";
 

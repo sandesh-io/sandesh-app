@@ -23,6 +23,7 @@ import {
 import { ConnectWhatsappButton } from "@/components/connect-whatsapp";
 import { ConnectionCard, PURPOSE_BADGE, PURPOSE_LABEL, QUALITY_BADGE } from "@/components/connection-card";
 import { VerifyNumberModal } from "@/components/verify-number";
+import { LineProfileModal, lineCanHaveProfile } from "@/components/line-profile";
 import {
   Account,
   AutoReplyRule,
@@ -131,7 +132,12 @@ export default function SettingsPage() {
           {active === "account" && <AccountSection account={account} onUpdated={setAccount} />}
           {active === "workspace" && <WorkspaceSection role={account.role} />}
           {active === "whatsapp" && <WhatsappSection settings={settings} onSaved={setSettings} />}
-          {active === "numbers" && <NumbersSection role={account.role} simulated={settings.simulated} />}
+          {/* `mode` is derived from whether credentials resolve and demo mode is
+              off — the same test that decides whether a line's WhatsApp profile
+              actually reaches Meta. */}
+          {active === "numbers" && (
+            <NumbersSection role={account.role} simulated={settings.simulated} live={settings.mode === "live"} />
+          )}
           {active === "automation" && <AutomationSection settings={settings} onSaved={setSettings} />}
           {active === "team" && <TeamSection role={account.role} />}
           {active === "danger" && <DangerSection role={account.role} />}
@@ -789,7 +795,7 @@ function retiresOnRemove(line: PhoneNumber): boolean {
   return line.registered || line.deactivated_at !== null || line.thread_count > 0;
 }
 
-function NumbersSection({ role, simulated }: { role: Account["role"]; simulated: boolean }) {
+function NumbersSection({ role, simulated, live }: { role: Account["role"]; simulated: boolean; live: boolean }) {
   const toast = useToast();
   const isOwner = role === "owner";
 
@@ -799,6 +805,7 @@ function NumbersSection({ role, simulated }: { role: Account["role"]; simulated:
 
   const [modal, setModal] = useState<{ mode: "add" } | { mode: "edit"; line: PhoneNumber } | null>(null);
   const [verify, setVerify] = useState<PhoneNumber | null>(null);
+  const [profile, setProfile] = useState<PhoneNumber | null>(null);
   const [remove, setRemove] = useState<PhoneNumber | null>(null);
   const [removing, setRemoving] = useState(false);
 
@@ -940,6 +947,7 @@ function NumbersSection({ role, simulated }: { role: Account["role"]; simulated:
                 isOwner={isOwner}
                 onEdit={() => setModal({ mode: "edit", line: n })}
                 onVerify={() => setVerify(n)}
+                onProfile={() => setProfile(n)}
                 onRemove={() => setRemove(n)}
               />
             ))}
@@ -994,6 +1002,13 @@ function NumbersSection({ role, simulated }: { role: Account["role"]; simulated:
         />
       )}
 
+      {/* Keyed per line so opening a different row refetches that line's profile
+          from Meta rather than reusing the one already on screen. Nothing here
+          changes the row itself, so it doesn't refetch the list on close. */}
+      {profile && (
+        <LineProfileModal key={`profile-${profile.id}`} open line={profile} live={live} onClose={() => setProfile(null)} />
+      )}
+
       {/* Two outcomes wear one button, so the dialog names the one that will
           actually happen — decided from the same facts the API decides on. */}
       <ConfirmDialog
@@ -1029,12 +1044,14 @@ function LineRow({
   isOwner,
   onEdit,
   onVerify,
+  onProfile,
   onRemove,
 }: {
   line: PhoneNumber;
   isOwner: boolean;
   onEdit: () => void;
   onVerify: () => void;
+  onProfile: () => void;
   onRemove: () => void;
 }) {
   const retired = line.deactivated_at !== null;
@@ -1086,20 +1103,33 @@ function LineRow({
         </div>
 
         {isOwner && (
-          <div className="ml-auto flex shrink-0 items-center gap-1">
+          <div className="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-1">
             <button
               onClick={onEdit}
-              className="readout min-h-[36px] rounded-full px-3 text-ink-muted transition-colors duration-150 hover:bg-hovered hover:text-ink"
+              className="readout min-h-[44px] rounded-full px-3 text-ink-muted transition-colors duration-150 hover:bg-hovered hover:text-ink"
               aria-label={`Edit ${line.label}`}
             >
               Edit
             </button>
+            {/* Named in full: "Profile" alone would read as the signed-in user's
+                profile, or as the auto-reply notes under Automation. Hidden for
+                a line Meta has no ID for and for a retired line — the server has
+                nothing to show for either. */}
+            {lineCanHaveProfile(line) && (
+              <button
+                onClick={onProfile}
+                className="readout min-h-[44px] rounded-full px-3 text-ink-muted transition-colors duration-150 hover:bg-hovered hover:text-ink"
+                aria-label={`Edit the WhatsApp profile customers see on ${line.label}`}
+              >
+                WhatsApp profile
+              </button>
+            )}
             {/* Nothing left to do to a retired line, and the default line
                 mirrors the workspace connection — the API refuses both. */}
             {!line.default_line && !retired && (
               <button
                 onClick={onRemove}
-                className="readout min-h-[36px] rounded-full px-3 text-ink-muted transition-colors duration-150 hover:bg-hovered hover:text-danger"
+                className="readout min-h-[44px] rounded-full px-3 text-ink-muted transition-colors duration-150 hover:bg-hovered hover:text-danger"
                 aria-label={`${removeLabel} ${line.label}`}
               >
                 {removeLabel}
