@@ -233,6 +233,10 @@ export interface Connection {
   needs_onboarding: boolean;
   token_source: "manual" | "embedded_signup";
   connected_at: string | null;
+  /** Null means it never dropped — the common, quiet case. */
+  reconnected_at: string | null;
+  /** Set only by a deliberate disconnect, so the UI can say "you turned this off". */
+  disconnected_at: string | null;
   connection_error: string | null;
   token_verified_at: string | null;
 

@@ -20,7 +20,8 @@ import {
   TextInput,
   useToast,
 } from "@/components/ui";
-import { ConnectWhatsappButton, ConnectionSummary } from "@/components/connect-whatsapp";
+import { ConnectWhatsappButton } from "@/components/connect-whatsapp";
+import { ConnectionCard, PURPOSE_BADGE, PURPOSE_LABEL } from "@/components/connection-card";
 import {
   Account,
   AutoReplyRule,
@@ -548,15 +549,6 @@ function WhatsappSection({ settings, onSaved }: { settings: Settings; onSaved: (
     }
   }
 
-  const qualityVariant =
-    settings.quality_rating === "GREEN"
-      ? "success"
-      : settings.quality_rating === "YELLOW"
-        ? "warning"
-        : settings.quality_rating === "RED"
-          ? "danger"
-          : "default";
-
   return (
     <div className="space-y-6">
       <Card>
@@ -577,7 +569,7 @@ function WhatsappSection({ settings, onSaved }: { settings: Settings; onSaved: (
 
         {settings.connection_state === "connected" ? (
           <>
-            <ConnectionSummary connection={settings} />
+            <ConnectionCard connection={settings} />
             <div className="mt-5 border-t border-line pt-4">
               <ConnectWhatsappButton
                 connection={settings}
@@ -605,35 +597,6 @@ function WhatsappSection({ settings, onSaved }: { settings: Settings; onSaved: (
             )}
           </KeyValue>
           <KeyValue label="Credentials source">{SOURCE_LABEL[settings.connection_source]}</KeyValue>
-          <KeyValue label="Quality rating">
-            <Badge variant={qualityVariant}>● {settings.quality_rating}</Badge>
-            {settings.phone_numbers.length > 1 && (
-              <span className="block text-xs font-normal text-ink-muted">Worst of {settings.phone_numbers.length} lines</span>
-            )}
-          </KeyValue>
-          <KeyValue label="Business verification">
-            <Badge
-              variant={
-                settings.business_verification_status === "verified"
-                  ? "success"
-                  : settings.business_verification_action_required
-                    ? "warning"
-                    : settings.business_verification_status === "unknown"
-                      ? "default"
-                      : "danger"
-              }
-            >
-              {settings.business_verification_label}
-            </Badge>
-            {settings.business_verification_action_required && (
-              <span className="block text-xs font-normal text-ink-muted">
-                Meta is waiting on you — finish verification in Business Manager to raise your limit.
-              </span>
-            )}
-          </KeyValue>
-          <KeyValue label="Messaging limit">
-            {settings.messaging_tier_label ?? <span className="text-ink-muted">Not reported yet</span>}
-          </KeyValue>
         </dl>
 
         <div className="mt-5 border-t border-line pt-4">
@@ -799,18 +762,8 @@ const GO_LIVE_STEPS: React.ReactNode[] = [
 
 /* ─── Numbers (WhatsApp lines) ──────────────────────────────────────────── */
 
-const PURPOSE_LABEL: Record<PhoneNumberPurpose, string> = {
-  shared: "Shared",
-  personal: "Personal",
-  campaign: "Campaign",
-};
-
-const PURPOSE_BADGE: Record<PhoneNumberPurpose, "default" | "info" | "accent"> = {
-  shared: "default",
-  personal: "info",
-  campaign: "accent",
-};
-
+// PURPOSE_LABEL / PURPOSE_BADGE live with the line rows in connection-card.tsx,
+// so this list and the connection card describe a line's purpose identically.
 const PURPOSE_EXPLAINER: Record<PhoneNumberPurpose, string> = {
   shared: "A team inbox — anyone on the team can pick up conversations on this line.",
   personal: "Every conversation on this line auto-assigns to that member, like a direct line.",
