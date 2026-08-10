@@ -190,19 +190,41 @@ export type ConnectionState =
   | "connection_lost"
   | "disconnected";
 
-/** One WhatsApp line as the connection card shows it. */
-export interface ConnectionLine {
+/**
+ * One WhatsApp line, exactly as Connections::LineSerializer renders it — the
+ * same shape whether it arrives on the connection card or in the numbers list,
+ * so the two can't describe the same line differently.
+ *
+ * The lifecycle is three separate facts, never one status:
+ * `code_verification_status` is Meta's verdict on who owns the number,
+ * `registered` is the Cloud API attachment that actually lets it send, and
+ * `meta_status` is Meta's own view of the number. A line can be verified,
+ * named and quality-rated and still send nothing until it is registered.
+ */
+export interface WhatsappLine {
   id: number;
   label: string;
-  display_phone_number: string;
-  meta_phone_number_id: string;
-  purpose: "shared" | "personal" | "campaign";
+  display_phone_number: string | null;
+  display_name: string | null;
+  meta_phone_number_id: string | null;
+  purpose: PhoneNumberPurpose;
+  default_line: boolean;
+
   quality_rating: "GREEN" | "YELLOW" | "RED" | null;
   meta_status: string | null;
+
   code_verification_status: string | null;
+  verification_requested_at: string | null;
+  verification_code_method: "SMS" | "VOICE" | null;
+  registered_at: string | null;
   /** Synced from Meta but not registered on the Cloud API = visible and unable to send. */
   registered: boolean;
+  /** Retired: deregistered at Meta, but it keeps its threads and its history. */
+  deactivated_at: string | null;
 }
+
+/** The connection card lists lines with nothing added. */
+export type ConnectionLine = WhatsappLine;
 
 /** GET /v1/connection — also merged into GET /v1/settings so the two agree. */
 export interface Connection {
@@ -353,15 +375,9 @@ export interface InvitePreview {
  */
 export type PhoneNumberPurpose = "shared" | "personal" | "campaign";
 
-export interface PhoneNumber {
-  id: number;
-  meta_phone_number_id: string | null;
-  display_phone_number: string | null;
-  display_name: string | null;
-  label: string;
-  purpose: PhoneNumberPurpose;
+/** GET /v1/phone_numbers — the shared line shape plus what only this list knows. */
+export interface PhoneNumber extends WhatsappLine {
   assigned_user: Assignee | null;
-  default_line: boolean;
   thread_count: number;
   created_at: string;
 }
