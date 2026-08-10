@@ -149,11 +149,13 @@ jobs:
       # Nothing is pushed — publishing happens on the deploy workflow, not on PRs.
       - name: API image
         run: docker build -t sandesh-api:ci apps/api
-      # Must match the build arg the deploy uses. The API base is inlined into
-      # the client bundle at build time, so building it wrong here would pass CI
-      # and then produce a web app that calls the wrong origin in production.
+      # No --build-arg on purpose: this builds the Dockerfile's own default
+      # NEXT_PUBLIC_API_URL, which is the production value. The API base is
+      # inlined into the client bundle at build time, so pinning a different
+      # value here would pass CI and still ship a web app calling the wrong
+      # origin. Override only when an environment genuinely differs.
       - name: Web image
-        run: docker build -t sandesh-web:ci --build-arg NEXT_PUBLIC_API_URL=/api apps/web
+        run: docker build -t sandesh-web:ci apps/web
 
   ci:
     name: CI
