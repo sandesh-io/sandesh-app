@@ -5,6 +5,9 @@ Rails.application.routes.draw do
     post "auth/signup", to: "auth#signup"
     post "auth/login", to: "auth#login"
     get "auth/me", to: "auth#me"
+    # Short-lived credential for the WebSocket handshake, which cannot send an
+    # Authorization header (docs/REALTIME.md).
+    resource :cable_ticket, only: :create, controller: "cable_tickets"
 
     resource :summary, only: :show, controller: "summaries"
     resource :settings, only: %i[show update], controller: "settings"

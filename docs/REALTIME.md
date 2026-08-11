@@ -1,0 +1,142 @@
+# Realtime (Action Cable)
+
+The inbox needs inbound WhatsApp messages and status receipts to appear without
+a refresh. This documents the transport those updates ride on. This page covers
+the **foundation only** — connection, authentication and pubsub. Channels and
+the broadcast call sites land on top of it.
+
+## Shape
+
+```
+browser ──HTTPS POST /api/v1/cable_ticket──> Rails            (Authorization: Bearer <session token>)
+        <── { ticket, expires_in: 60 } ──────
+        ──WSS  /api/cable?ticket=<ticket>───> kamal-proxy ──> Puma / ApplicationCable::Connection
+```
+
+Broadcasts originate in the **job** container (`WebhookProcessJob`) and are
+delivered to sockets held by the **web** container. They are different
+processes, which is what decides the pubsub adapter below.
+
+## Authentication: why a second credential
+
+A WebSocket handshake is a plain `GET` the browser builds itself. It cannot
+carry an `Authorization` header — the WebSocket API has no place to put one.
+That leaves the URL, and a URL is the worst place in this system for the 30-day
+session token: it lands in kamal-proxy logs, cloudflared logs, and any
+`Referer` the page emits.
+
+So the socket carries a different credential:
+
+| | Session token | Cable ticket |
+|---|---|---|
+| Purpose | `User::TOKEN_PURPOSE` | `User::CABLE_TOKEN_PURPOSE` |
+| Lifetime | 30 days | 1 minute (`User::CABLE_TOKEN_TTL`) |
+| Travels in | `Authorization` header | query string |
+| Minted by | `POST /v1/auth/login` | `POST /v1/cable_ticket` (bearer-authed) |
+
+Both are Rails `generates_token_for` tokens over `password_salt`, so a password
+change invalidates both. The **purposes are distinct**, which is the load-bearing
+part: a ticket cannot be replayed against `/v1`, and a session token cannot open
+a socket. A leaked ticket buys under a minute of socket, never a session.
+
+`ApplicationCable::Connection#find_verified_user` mirrors
+`ApplicationController#authenticate!`, deliberately: same fail-closed posture,
+same operator kill switches (`user.disabled?`, `workspace.suspended?`).
+
+Rejection closes the socket. The client treats that as "ticket expired", mints a
+fresh one and reconnects — a rejection is never a dead end for a valid session.
+
+### Kill switches on an open socket
+
+The handshake check happens once; a socket then lives for hours. HTTP does not
+have this problem because tokens are stateless and `authenticate!` re-checks on
+**every** request — that is the only revocation the scheme has. So
+`ApplicationCable::Channel` re-runs both checks on a 5-minute `periodically`
+timer, inherited by every channel, and closes the connection with
+`reconnect: false` when either flips. Without it, suspending a workspace would
+stop its API calls and keep feeding its open sockets.
+
+## Origin checks are not CORS
+
+The browser does not apply CORS to a WebSocket handshake: no preflight, no
+`Origin` enforcement. `Rack::Cors` protects nothing here. Action Cable's own
+`allowed_request_origins` is the only check, so `config/application.rb` builds it
+from the same two variables as `config/initializers/cors.rb`:
+
+- `WEB_ORIGIN` — the canonical web app origin (single value; mailers parse it)
+- `CORS_EXTRA_ORIGINS` — comma-separated extras, e.g. a local `apps/web` pointed
+  at the deployed API
+
+Let those two lists drift and you get the confusing failure: HTTP calls succeed,
+the socket is refused.
+
+## Pubsub: Postgres, not Redis
+
+`config/cable.yml`:
+
+| Env | Adapter | Why |
+|---|---|---|
+| development | `async` | One process — GoodJob runs `:async` inside Puma — so in-process pubsub is enough and costs no connection |
+| test | `test` | Broadcasts captured, nothing delivered |
+| production | `postgresql` | The broadcast happens in the job container, the subscriber lives in the web container; `async` is in-process only and would silently deliver nothing across that boundary |
+
+No Redis is introduced — the pubsub uses the database GoodJob already depends
+on. `channel_prefix: sandesh_production` namespaces channels so a second
+deployment against the same database cannot cross-deliver.
+
+**Postgres caps `NOTIFY` payloads at 8000 bytes**, and the adapter interpolates
+the payload straight into the statement, so an oversized broadcast raises rather
+than truncates. Broadcast events stay thin: ids and the few fields the UI needs,
+never a serialized conversation.
+
+## Connections and threads
+
+Channel callbacks run on Cable's own worker pool, not Puma's threads, and each
+one checks out an Active Record connection. `config/database.yml` therefore sizes
+the pool as `RAILS_MAX_THREADS + CABLE_WORKER_POOL` — sized to Puma alone, a
+subscribe raises `ConnectionTimeoutError` under load.
+
+The adapter's `LISTEN` connection sits outside that pool by design
+(`ActionCable::SubscriptionAdapter::PostgreSQL` opens its own), so it is not
+counted.
+
+On the 2 GiB box: `RAILS_MAX_THREADS: 3` and the default `CABLE_WORKER_POOL` of
+4 give a pool of 7 per app container, against `max_connections=40` on Postgres.
+
+## Routing through the tunnel
+
+`config.action_cable.mount_path = "/cable"`. kamal-proxy strips the `/api`
+prefix, so the browser connects to
+`wss://api-sandesh.businessphonesystem.org/api/cable` and Rails sees `/cable`
+(see [`DEPLOY.md`](DEPLOY.md)). The web app builds that URL from
+`NEXT_PUBLIC_API_URL`; Rails cannot build it itself, having no knowledge of the
+prefix the proxy strips.
+
+Cable pings every 3 seconds, which keeps the connection inside both Thruster's
+and Cloudflare's idle timeouts with no extra keepalive.
+
+## Verified
+
+Local, against Puma on the development configuration:
+
+| Case | Result |
+|---|---|
+| valid ticket, allowed origin | `101 Switching Protocols`, then `{"type":"welcome"}` and pings |
+| no ticket | `101`, then `{"type":"disconnect","reason":"unauthorized","reconnect":false}`, closed |
+| disallowed origin | `404`, no upgrade |
+| expired ticket · api token as ticket · ticket minted before a password change | rejected, by spec |
+
+End to end through Thruster → kamal-proxy → Cloudflare Tunnel: **not yet
+verified.** Cloudflare proxies WebSockets by default and neither hop is
+documented to strip an `Upgrade`, but that is a reasonable expectation, not
+evidence — only a deploy answers it, and the roadmap is explicit that this
+transport choice is decided by testing the tunnel. Filled in below once it runs
+on the dev box.
+
+## Testing
+
+`config/environments/test.rb` sets `disable_request_forgery_protection` because
+connection specs synthesise a handshake with no `Origin` header. The allowlist
+is asserted against the production configuration instead of being exercised
+there — see `spec/channels/application_cable/connection_spec.rb` and
+`spec/requests/v1/cable_tickets_spec.rb`.
