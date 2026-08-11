@@ -126,12 +126,18 @@ Local, against Puma on the development configuration:
 | disallowed origin | `404`, no upgrade |
 | expired ticket · api token as ticket · ticket minted before a password change | rejected, by spec |
 
-End to end through Thruster → kamal-proxy → Cloudflare Tunnel: **not yet
-verified.** Cloudflare proxies WebSockets by default and neither hop is
-documented to strip an `Upgrade`, but that is a reasonable expectation, not
-evidence — only a deploy answers it, and the roadmap is explicit that this
-transport choice is decided by testing the tunnel. Filled in below once it runs
-on the dev box.
+End to end on the dev box, through Cloudflare → tunnel → kamal-proxy →
+Thruster, against `wss://api-sandesh.businessphonesystem.org/api/cable`:
+
+| Case | Result |
+|---|---|
+| upgrade with an allowed origin | `HTTP/1.1 101 Switching Protocols` with a valid `Sec-WebSocket-Accept` |
+| upgrade with a disallowed origin | `404`, no upgrade |
+| `POST /v1/cable_ticket` without a bearer token | `401` |
+
+So no hop strips the `Upgrade`: the transport choice holds in production, not
+just in theory. Cloudflare proxies WebSockets by default and needed no extra
+configuration; the tunnel carries them unchanged.
 
 ## Testing
 
