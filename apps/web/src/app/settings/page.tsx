@@ -21,7 +21,7 @@ import {
   useToast,
 } from "@/components/ui";
 import { ConnectWhatsappButton } from "@/components/connect-whatsapp";
-import { ConnectionCard, PURPOSE_BADGE, PURPOSE_LABEL } from "@/components/connection-card";
+import { ConnectionCard, PURPOSE_BADGE, PURPOSE_LABEL, QUALITY_BADGE } from "@/components/connection-card";
 import {
   Account,
   AutoReplyRule,
@@ -770,6 +770,24 @@ const PURPOSE_EXPLAINER: Record<PhoneNumberPurpose, string> = {
   campaign: "Marketing sends leave from this line, so your conversational lines keep their quality rating. Severe or repeated violations can still affect the whole WhatsApp Business Account.",
 };
 
+/**
+ * Removing a line means one of two different things, and the customer has to be
+ * told which BEFORE they confirm:
+ *
+ *   retire — the line ever sent, ever received, or is already retired. It is
+ *            deregistered and stops sending, but the row, its conversations and
+ *            every message on it stay exactly where they are.
+ *   delete — a typo row that was never registered and never carried a thread.
+ *            Nothing is lost.
+ *
+ * Mirrors V1::PhoneNumbersController#retirable? off the fields the row already
+ * holds (`thread_count` stands in for the server's conversations/messages
+ * check), so the dialog can't promise a delete the API will turn into a retire.
+ */
+function retiresOnRemove(line: PhoneNumber): boolean {
+  return line.registered || line.deactivated_at !== null || line.thread_count > 0;
+}
+
 function NumbersSection({ role }: { role: Account["role"] }) {
   const toast = useToast();
   const isOwner = role === "owner";
@@ -798,17 +816,24 @@ function NumbersSection({ role }: { role: Account["role"] }) {
 
   async function confirmRemove() {
     if (!remove) return;
+    const retire = retiresOnRemove(remove);
     setRemoving(true);
     try {
       await api(`/v1/phone_numbers/${remove.id}`, { method: "DELETE" });
-      toast.show("success", `${remove.label} disconnected.`);
+      toast.show(
+        "success",
+        retire ? `${remove.label} retired. Its conversations and messages are still here.` : `${remove.label} removed.`,
+      );
       setRemove(null);
       load();
     } catch (e) {
-      // The API refuses to drop the default line or one with message history —
-      // its copy explains which, so show it verbatim.
-      toast.show("error", e instanceof Error ? e.message : "Couldn't disconnect the number.");
+      // The API refuses to drop the default line, and reports Meta's own words
+      // when deregistration fails — show whichever it said, verbatim.
+      toast.show("error", e instanceof Error ? e.message : "Couldn't remove the number.");
       setRemove(null);
+      // A failed deregistration still retires the line locally, so the list on
+      // screen is now stale about the very row they just acted on. Refetch.
+      load();
     } finally {
       setRemoving(false);
     }
@@ -952,18 +977,30 @@ function NumbersSection({ role }: { role: Account["role"] }) {
         }}
       />
 
+      {/* Two outcomes wear one button, so the dialog names the one that will
+          actually happen — decided from the same facts the API decides on. */}
       <ConfirmDialog
         open={!!remove}
         onClose={() => setRemove(null)}
         onConfirm={confirmRemove}
         loading={removing}
-        title="Disconnect number?"
-        confirmLabel="Disconnect"
+        title={remove && retiresOnRemove(remove) ? "Retire number?" : "Remove number?"}
+        confirmLabel={remove && retiresOnRemove(remove) ? "Retire" : "Remove"}
         message={
-          <>
-            <span className="font-semibold text-ink">{remove?.label}</span> will be removed from this workspace. The number stays registered to
-            your WhatsApp Business Account — you can add it back later. Lines that already carry conversations can&apos;t be removed.
-          </>
+          remove && retiresOnRemove(remove) ? (
+            <>
+              <span className="font-semibold text-ink">{remove.label}</span> will stop sending and receiving messages.
+              Its conversations and every message on it stay exactly where they are — nothing is deleted, and the line
+              keeps showing in this list as retired. The number itself stays registered to your WhatsApp Business
+              Account.
+            </>
+          ) : (
+            <>
+              <span className="font-semibold text-ink">{remove?.label}</span> will be removed from this workspace. This
+              line never sent or received anything, so nothing is lost. The number stays on your WhatsApp Business
+              Account — you can add it back later.
+            </>
+          )
         }
       />
     </div>
@@ -971,47 +1008,92 @@ function NumbersSection({ role }: { role: Account["role"] }) {
 }
 
 function LineRow({ line, isOwner, onEdit, onRemove }: { line: PhoneNumber; isOwner: boolean; onEdit: () => void; onRemove: () => void }) {
+  const retired = line.deactivated_at !== null;
+  // Ownership and sendability are separate facts: Meta can have confirmed who
+  // owns the number while the line still isn't attached and sends nothing.
+  const unverified = !!line.code_verification_status && line.code_verification_status !== "VERIFIED";
+  // Same branch the dialog and the API use, so the button never promises the
+  // wrong outcome.
+  const removeLabel = retiresOnRemove(line) ? "Retire" : "Remove";
+
   return (
-    <li className="flex flex-wrap items-center gap-x-4 gap-y-2 py-3.5">
-      <div className="min-w-0 flex-1 basis-52">
-        <p className="flex flex-wrap items-center gap-2 font-semibold text-ink">
-          <span className="truncate">{line.label}</span>
-          {line.default_line && <Badge>Default</Badge>}
-        </p>
-        <p className="tabular mt-0.5 font-mono text-xs text-ink-muted">
-          {line.display_phone_number || (line.meta_phone_number_id ? `ID ${line.meta_phone_number_id}` : "No number on record")}
-        </p>
-      </div>
-
-      <div className="flex shrink-0 flex-wrap items-center gap-2">
-        <Badge variant={PURPOSE_BADGE[line.purpose]}>{PURPOSE_LABEL[line.purpose]}</Badge>
-        {line.purpose === "personal" && (
-          <span className="max-w-40 truncate text-sm text-ink-secondary">{line.assigned_user ? line.assigned_user.name : "Unassigned"}</span>
-        )}
-        <span className="tabular font-mono text-xs text-ink-muted">
-          {line.thread_count} {line.thread_count === 1 ? "thread" : "threads"}
-        </span>
-      </div>
-
-      {isOwner && (
-        <div className="flex shrink-0 items-center gap-1">
-          <button
-            onClick={onEdit}
-            className="readout min-h-[36px] rounded-full px-3 text-ink-muted transition-colors duration-150 hover:bg-hovered hover:text-ink"
-            aria-label={`Edit ${line.label}`}
-          >
-            Edit
-          </button>
-          {!line.default_line && (
-            <button
-              onClick={onRemove}
-              className="readout min-h-[36px] rounded-full px-3 text-ink-muted transition-colors duration-150 hover:bg-hovered hover:text-danger"
-              aria-label={`Disconnect ${line.label}`}
-            >
-              Remove
-            </button>
-          )}
+    <li className={`py-3.5 ${retired ? "opacity-60" : ""}`}>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <div className="min-w-0 flex-1 basis-52">
+          <p className="flex flex-wrap items-center gap-2 font-semibold text-ink">
+            <span className="truncate">{line.label}</span>
+            {line.default_line && <Badge>Default</Badge>}
+          </p>
+          <p className="tabular mt-0.5 font-mono text-xs text-ink-muted">
+            {line.display_phone_number || (line.meta_phone_number_id ? `ID ${line.meta_phone_number_id}` : "No number on record")}
+          </p>
         </div>
+
+        {/* Same words and variants as the connection card's line rows, from the
+            same shared maps — the two lists sit a screen apart and must never
+            describe one line differently. */}
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <Badge variant={PURPOSE_BADGE[line.purpose]}>{PURPOSE_LABEL[line.purpose]}</Badge>
+          {retired && <Badge variant="default">Retired</Badge>}
+          {/* The one signal this list existed without: a line can be named,
+              rated and assigned and still send nothing at all. */}
+          {!retired && !line.registered && <Badge variant="warning">Can&apos;t send yet</Badge>}
+          {!retired && unverified && <Badge variant="warning">Number not verified yet</Badge>}
+          {line.meta_status && line.meta_status !== "CONNECTED" && <Badge variant="default">{line.meta_status}</Badge>}
+          {/* A retired line's last rating describes a line that no longer
+              sends — a GREEN pill on it would read as healthy. */}
+          {!retired && line.quality_rating && (
+            <Badge variant={QUALITY_BADGE[line.quality_rating] ?? "default"}>● {line.quality_rating}</Badge>
+          )}
+          {line.purpose === "personal" && (
+            <span className="max-w-40 truncate text-sm text-ink-secondary">{line.assigned_user ? line.assigned_user.name : "Unassigned"}</span>
+          )}
+          <span className="tabular font-mono text-xs text-ink-muted">
+            {line.thread_count} {line.thread_count === 1 ? "thread" : "threads"}
+          </span>
+        </div>
+
+        {isOwner && (
+          <div className="ml-auto flex shrink-0 items-center gap-1">
+            <button
+              onClick={onEdit}
+              className="readout min-h-[36px] rounded-full px-3 text-ink-muted transition-colors duration-150 hover:bg-hovered hover:text-ink"
+              aria-label={`Edit ${line.label}`}
+            >
+              Edit
+            </button>
+            {/* Nothing left to do to a retired line, and the default line
+                mirrors the workspace connection — the API refuses both. */}
+            {!line.default_line && !retired && (
+              <button
+                onClick={onRemove}
+                className="readout min-h-[36px] rounded-full px-3 text-ink-muted transition-colors duration-150 hover:bg-hovered hover:text-danger"
+                aria-label={`${removeLabel} ${line.label}`}
+              >
+                {removeLabel}
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Explanations only when something is wrong — the row is dense enough. */}
+      {retired ? (
+        <p className="mt-1.5 max-w-prose text-xs leading-relaxed text-ink-secondary">
+          Retired — it no longer sends or receives. Its conversations and messages stay exactly where they are.
+        </p>
+      ) : (
+        !line.registered && (
+          <p className="mt-1.5 max-w-prose text-xs leading-relaxed text-warning">
+            This number is on your account but isn&apos;t registered on the WhatsApp Business Platform yet, so nothing
+            will send from it.
+          </p>
+        )
+      )}
+      {!retired && line.registered && unverified && (
+        <p className="mt-1.5 max-w-prose text-xs leading-relaxed text-ink-secondary">
+          Meta hasn&apos;t confirmed ownership of this number yet.
+        </p>
       )}
     </li>
   );
