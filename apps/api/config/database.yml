@@ -17,7 +17,13 @@ default: &default
   encoding: unicode
   # For details on connection pooling, see Rails configuration guide
   # https://guides.rubyonrails.org/configuring.html#database-pooling
-  max_connections: <%= ENV.fetch("RAILS_MAX_THREADS") { 5 } %>
+  #
+  # Puma threads PLUS the Action Cable worker pool. Channel callbacks run on
+  # Cable's own threads, so a pool sized to RAILS_MAX_THREADS alone starves
+  # them and a subscribe raises ConnectionTimeoutError under load. The
+  # postgresql adapter's LISTEN connection is not counted here — it is opened
+  # outside the pool on purpose (ActionCable::SubscriptionAdapter::PostgreSQL).
+  max_connections: <%= ENV.fetch("RAILS_MAX_THREADS", 5).to_i + ENV.fetch("CABLE_WORKER_POOL", 4).to_i %>
 
 
 development:

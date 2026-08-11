@@ -1,0 +1,24 @@
+# Realtime inbox transport. See docs/REALTIME.md.
+#
+# No Redis anywhere: the pubsub runs on Postgres LISTEN/NOTIFY, the same
+# database GoodJob already uses. That matters in production, where the
+# broadcast originates in the *job* container (WebhookProcessJob) while the
+# subscribers live in the *web* container — the `async` adapter is
+# in-process only and would silently deliver nothing across that boundary.
+#
+# NOTIFY payloads are capped at 8000 bytes by Postgres and the adapter
+# interpolates them straight into the statement, so oversized broadcasts raise
+# rather than truncate. Inbox::Broadcast keeps events thin for that reason.
+development:
+  # One process in dev (GoodJob runs :async inside Puma), so in-process pubsub
+  # is enough and needs no extra database connection.
+  adapter: async
+
+test:
+  adapter: test
+
+production:
+  adapter: postgresql
+  # Namespaces every channel so a future second deployment against the same
+  # database cannot cross-deliver.
+  channel_prefix: sandesh_production

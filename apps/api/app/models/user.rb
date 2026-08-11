@@ -12,6 +12,8 @@ class User < ApplicationRecord
   ROLES = %w[owner member].freeze
   TOKEN_PURPOSE = :api
   TOKEN_TTL = 30.days
+  CABLE_TOKEN_PURPOSE = :cable
+  CABLE_TOKEN_TTL = 1.minute
 
   normalizes :email, with: ->(e) { e.strip.downcase }
 
@@ -27,12 +29,31 @@ class User < ApplicationRecord
     password_salt&.last(10)
   end
 
+  # A WebSocket handshake cannot carry an Authorization header, so the cable
+  # URL has to carry the credential — and a URL is the one place a 30-day
+  # session token must never go (proxy logs, cloudflared logs, Referer). This
+  # is a separate, single-purpose, one-minute credential minted per connection
+  # attempt: leaking one buys an attacker a socket for under a minute, never a
+  # session. Distinct purpose, so an api token cannot be replayed as a ticket
+  # and a ticket cannot be replayed against /v1.
+  generates_token_for CABLE_TOKEN_PURPOSE, expires_in: CABLE_TOKEN_TTL do
+    password_salt&.last(10)
+  end
+
   def api_token
     generate_token_for(TOKEN_PURPOSE)
   end
 
   def self.from_token(token)
     find_by_token_for(TOKEN_PURPOSE, token)
+  end
+
+  def cable_ticket
+    generate_token_for(CABLE_TOKEN_PURPOSE)
+  end
+
+  def self.from_cable_ticket(ticket)
+    find_by_token_for(CABLE_TOKEN_PURPOSE, ticket)
   end
 
   def owner?
