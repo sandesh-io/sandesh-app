@@ -1,7 +1,14 @@
 version: 2
+# target-branch is develop on every ecosystem, and has to stay that way.
+# Without it Dependabot opens against the default branch (main), but work here
+# flows develop -> main, so a bump merged to main leaves develop behind and
+# collides with the next promotion PR on the lockfiles. Worse, `@dependabot
+# rebase` RESETS a hand-retargeted PR back to the default branch, so fixing it
+# per-PR does not hold.
 updates:
   - package-ecosystem: bundler
     directory: /apps/api
+    target-branch: develop
     schedule:
       interval: weekly
       day: monday
@@ -14,6 +21,7 @@ updates:
 
   - package-ecosystem: npm
     directory: /apps/web
+    target-branch: develop
     schedule:
       interval: weekly
       day: monday
@@ -39,5 +47,6 @@ updates:
 
   - package-ecosystem: github-actions
     directory: /
+    target-branch: develop
     schedule:
       interval: monthly
