@@ -185,33 +185,16 @@ module V1
       permitted
     end
 
+    # The shared line shape plus the two things only this list knows: who the
+    # line is assigned to and how much traffic it carries. The rest comes from
+    # Connections::LineSerializer so this list and the connection card can never
+    # describe the same line differently.
     def serialize(number, thread_count, default_id: nil)
-      {
-        id: number.id,
-        meta_phone_number_id: number.meta_phone_number_id,
-        display_phone_number: number.display_phone_number,
-        display_name: number.display_name,
-        label: number.label,
-        purpose: number.purpose,
-        quality_rating: number.quality_rating,
+      Connections::LineSerializer.call(number, default_line: default_id).merge(
         assigned_user: number.assigned_user&.slice(:id, :name),
-        default_line: default_id ? number.id == default_id : number.default_line?,
-        # The verification lifecycle, as three separate facts rather than one
-        # status string. `code_verification_status` is Meta's ownership verdict;
-        # `registered_at` is the Cloud API attachment that actually makes the
-        # line send. A line can hold the first without the second, and the UI
-        # has to be able to say so.
-        code_verification_status: number.code_verification_status,
-        verification_requested_at: number.verification_requested_at,
-        verification_code_method: number.verification_code_method,
-        registered_at: number.registered_at,
-        meta_status: number.meta_status,
-        # Retired lines stay in the list on purpose — they still own threads,
-        # and hiding them would hide the customer's own history.
-        deactivated_at: number.deactivated_at,
         thread_count:,
         created_at: number.created_at
-      }
+      )
     end
   end
 end

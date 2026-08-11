@@ -190,19 +190,41 @@ export type ConnectionState =
   | "connection_lost"
   | "disconnected";
 
-/** One WhatsApp line as the connection card shows it. */
-export interface ConnectionLine {
+/**
+ * One WhatsApp line, exactly as Connections::LineSerializer renders it — the
+ * same shape whether it arrives on the connection card or in the numbers list,
+ * so the two can't describe the same line differently.
+ *
+ * The lifecycle is three separate facts, never one status:
+ * `code_verification_status` is Meta's verdict on who owns the number,
+ * `registered` is the Cloud API attachment that actually lets it send, and
+ * `meta_status` is Meta's own view of the number. A line can be verified,
+ * named and quality-rated and still send nothing until it is registered.
+ */
+export interface WhatsappLine {
   id: number;
   label: string;
-  display_phone_number: string;
-  meta_phone_number_id: string;
-  purpose: "shared" | "personal" | "campaign";
+  display_phone_number: string | null;
+  display_name: string | null;
+  meta_phone_number_id: string | null;
+  purpose: PhoneNumberPurpose;
+  default_line: boolean;
+
   quality_rating: "GREEN" | "YELLOW" | "RED" | null;
   meta_status: string | null;
+
   code_verification_status: string | null;
+  verification_requested_at: string | null;
+  verification_code_method: "SMS" | "VOICE" | null;
+  registered_at: string | null;
   /** Synced from Meta but not registered on the Cloud API = visible and unable to send. */
   registered: boolean;
+  /** Retired: deregistered at Meta, but it keeps its threads and its history. */
+  deactivated_at: string | null;
 }
+
+/** The connection card lists lines with nothing added. */
+export type ConnectionLine = WhatsappLine;
 
 /** GET /v1/connection — also merged into GET /v1/settings so the two agree. */
 export interface Connection {
@@ -211,6 +233,10 @@ export interface Connection {
   needs_onboarding: boolean;
   token_source: "manual" | "embedded_signup";
   connected_at: string | null;
+  /** Null means it never dropped — the common, quiet case. */
+  reconnected_at: string | null;
+  /** Set only by a deliberate disconnect, so the UI can say "you turned this off". */
+  disconnected_at: string | null;
   connection_error: string | null;
   token_verified_at: string | null;
 
@@ -353,15 +379,9 @@ export interface InvitePreview {
  */
 export type PhoneNumberPurpose = "shared" | "personal" | "campaign";
 
-export interface PhoneNumber {
-  id: number;
-  meta_phone_number_id: string | null;
-  display_phone_number: string | null;
-  display_name: string | null;
-  label: string;
-  purpose: PhoneNumberPurpose;
+/** GET /v1/phone_numbers — the shared line shape plus what only this list knows. */
+export interface PhoneNumber extends WhatsappLine {
   assigned_user: Assignee | null;
-  default_line: boolean;
   thread_count: number;
   created_at: string;
 }
@@ -369,6 +389,53 @@ export interface PhoneNumber {
 export interface PhoneNumbersResponse {
   phone_numbers: PhoneNumber[];
   campaign_phone_number_id: number | null;
+}
+
+/**
+ * The profile a customer sees when they tap the business name in a WhatsApp
+ * chat. Meta scopes it to the PHONE NUMBER, so every line carries its own —
+ * GET/PATCH /v1/phone_numbers/:id/profile, both owner-only.
+ *
+ * NOT `Settings["business_profile"]`. That one is free text the owner writes
+ * for the AI responder, it never leaves Sandesh, and Meta never sees it. The
+ * names collide; the two are unrelated.
+ *
+ * Every field is optional because Meta returns only what is set. Values are
+ * never validated here: Meta owns the limits and the `vertical` vocabulary,
+ * both of which move, and a stale local copy of either would reject profiles
+ * Meta would have accepted.
+ */
+export interface LineBusinessProfile {
+  about?: string | null;
+  address?: string | null;
+  description?: string | null;
+  email?: string | null;
+  websites?: string[] | null;
+  /** Meta's business-category enum, e.g. "RETAIL". The vocabulary changes. */
+  vertical?: string | null;
+  /** Read-only: setting the picture needs Meta's resumable-upload flow. */
+  profile_picture_url?: string | null;
+}
+
+/** Both the read and the write return the profile Meta actually holds. */
+export interface LineBusinessProfileResponse {
+  profile: LineBusinessProfile;
+}
+
+/** How Meta delivers the verification code to the line. */
+export type VerificationCodeMethod = "SMS" | "VOICE";
+
+/**
+ * POST /v1/phone_numbers/:id/request_code and .../verify_code.
+ *
+ * Both return the whole line, and so does the 422 — a failed step usually still
+ * moved state (a code went out, or verification landed and only registration
+ * failed), so the flow redraws from this payload rather than from what it
+ * believed the line was a moment ago.
+ */
+export interface PhoneNumberVerification extends PhoneNumber {
+  /** A simulated WhatsApp Business Account: nothing reaches a real phone. */
+  simulated: boolean;
 }
 
 /** The line a conversation lives on — every row and detail carries it. */

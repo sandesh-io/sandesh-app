@@ -63,24 +63,17 @@ module Connections
         embedded_signup_available: Meta::Graph.configured?,
         simulated_signup_available: Meta::MockEmbeddedSignup.available?,
 
-        phone_numbers: workspace.phone_numbers.order(:id).map { |n| line(n) }
+        phone_numbers: lines(workspace)
       }
     end
 
-    def self.line(number)
-      {
-        id: number.id,
-        label: number.label,
-        display_phone_number: number.display_phone_number.to_s,
-        meta_phone_number_id: number.meta_phone_number_id.to_s,
-        purpose: number.purpose,
-        quality_rating: number.quality_rating,
-        meta_status: number.meta_status,
-        code_verification_status: number.code_verification_status,
-        # Synced from Meta but never registered on the Cloud API = visible in
-        # the UI and unable to send. Worth showing, not hiding.
-        registered: number.registered_at.present?
-      }
+    # Same shape the numbers list renders (Connections::LineSerializer) — the
+    # card and that list are the two places a customer reads the state of a
+    # line, and they are not allowed to describe it differently.
+    def self.lines(workspace)
+      numbers = workspace.phone_numbers.order(:id).to_a
+      default_id = numbers.first&.id
+      numbers.map { |n| LineSerializer.call(n, default_line: default_id) }
     end
   end
 end

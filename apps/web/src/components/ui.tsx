@@ -3,6 +3,7 @@
 import {
   ReactNode,
   ButtonHTMLAttributes,
+  ComponentPropsWithRef,
   InputHTMLAttributes,
   SelectHTMLAttributes,
   TextareaHTMLAttributes,
@@ -167,7 +168,10 @@ export function Field({ label, children, hint }: { label: string; children: Reac
 const inputClass =
   "w-full rounded-2xl border-2 border-line bg-card px-4 py-2 text-sm text-ink placeholder:text-ink-muted transition-colors duration-150 hover:border-line-strong focus:border-accent focus:outline-none min-h-[44px]";
 
-export function TextInput({ className = "", ...props }: InputHTMLAttributes<HTMLInputElement>) {
+// ComponentPropsWithRef, not InputHTMLAttributes: callers that move focus onto a
+// field themselves (a step that appears after the dialog already opened, so the
+// dialog's own open-time focus has been and gone) need the ref through.
+export function TextInput({ className = "", ...props }: ComponentPropsWithRef<"input">) {
   return <input className={`${inputClass} ${className}`} {...props} />;
 }
 

@@ -5,14 +5,16 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { ActivityChart } from "@/components/activity-chart";
 import { formatUsd } from "@/components/phone-preview";
-import { Badge, Button, Card, EmptyState, ErrorRetry, PageSkeleton, StatCard, StatStrip } from "@/components/ui";
+import { Badge, Button, Card, EmptyState, ErrorRetry, PageSkeleton, Skeleton, StatCard, StatStrip } from "@/components/ui";
 import { ConnectWhatsappButton } from "@/components/connect-whatsapp";
+import { ConnectionCard } from "@/components/connection-card";
 import { Connection, Summary } from "@/lib/types";
 import { statusBadge } from "./campaigns/page";
 
 export default function DashboardPage() {
   const [data, setData] = useState<Summary | null>(null);
   const [connection, setConnection] = useState<Connection | null>(null);
+  const [connectionError, setConnectionError] = useState<string | null>(null);
   const [name, setName] = useState<string>("");
   const [error, setError] = useState<string | null>(null);
 
@@ -21,15 +23,22 @@ export default function DashboardPage() {
     api<Summary>("/v1/summary").then(setData).catch((e) => setError(e.message));
   }, []);
 
+  // Separate from the 5s summary poll: connection state changes on webhooks and
+  // failed sends, not on message counts — polling it would only add noise.
+  const loadConnection = useCallback(() => {
+    setConnectionError(null);
+    api<Connection>("/v1/connection")
+      .then(setConnection)
+      .catch((e) => setConnectionError(e instanceof Error ? e.message : "Couldn't load your WhatsApp connection."));
+  }, []);
+
   useEffect(() => {
     load();
+    loadConnection();
     api<{ user: { name: string } }>("/v1/auth/me").then((r) => setName(r.user.name.split(" ")[0])).catch(() => {});
-    // Separate from the 5s summary poll: connection state changes on webhooks
-    // and failed sends, not on message counts.
-    api<Connection>("/v1/connection").then(setConnection).catch(() => {});
     const t = setInterval(load, 5000);
     return () => clearInterval(t);
-  }, [load]);
+  }, [load, loadConnection]);
 
   if (error) return <ErrorRetry message={error} onRetry={load} />;
   if (!data) return <PageSkeleton />;
@@ -54,9 +63,9 @@ export default function DashboardPage() {
         </div>
       </div>
 
-      {/* Connection lost is the one thing that makes every other number on this
-          page a lie — nothing will send until it's fixed, so it goes first. */}
-      {connection && (connection.connection_state === "connection_lost" || connection.connection_state === "disconnected") && (
+      {/* A broken connection makes every other number on this page a lie —
+          nothing will send until it's fixed, so it goes first. */}
+      {connection?.connection_state === "connection_lost" && (
         <Card className="mb-6 border-danger-soft">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="min-w-0 flex-1">
@@ -64,6 +73,23 @@ export default function DashboardPage() {
               <p className="mt-1 max-w-prose text-sm leading-relaxed text-ink-secondary">
                 {connection.connection_error ?? "Meta is no longer accepting this connection."} Messages won&apos;t send
                 until you reconnect. Your contacts, conversations and templates are untouched.
+              </p>
+            </div>
+            <ConnectWhatsappButton connection={connection} onConnected={setConnection} />
+          </div>
+        </Card>
+      )}
+
+      {/* Disconnecting is something the customer chose — same consequence, but
+          styling it as a failure would blame them for their own decision. */}
+      {connection?.connection_state === "disconnected" && (
+        <Card className="mb-6 border-line-strong">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="min-w-0 flex-1">
+              <h2 className="font-[family-name:var(--font-display)] text-lg font-bold text-ink">WhatsApp is disconnected</h2>
+              <p className="mt-1 max-w-prose text-sm leading-relaxed text-ink-secondary">
+                You disconnected WhatsApp, so nothing sends or arrives until you reconnect. Your contacts,
+                conversations and templates are untouched — reconnecting picks up where you left off.
               </p>
             </div>
             <ConnectWhatsappButton connection={connection} onConnected={setConnection} />
@@ -139,6 +165,31 @@ export default function DashboardPage() {
 
         {/* Right column */}
         <div className="space-y-6">
+          <Card>
+            <div className="mb-4 flex items-center justify-between gap-3">
+              <h2 className="text-lg text-ink">WhatsApp connection</h2>
+              <Link href="/settings" className="text-sm font-semibold text-accent-strong hover:underline">Manage</Link>
+            </div>
+            {connectionError ? (
+              <ErrorRetry message={connectionError} onRetry={loadConnection} />
+            ) : !connection ? (
+              <div className="space-y-3" role="status" aria-label="Loading your WhatsApp connection">
+                <Skeleton className="h-5 w-44" />
+                <Skeleton className="h-3.5 w-28" />
+                <Skeleton className="h-24" />
+              </div>
+            ) : connection.connection_state === "not_connected" ? (
+              <div className="space-y-4">
+                <p className="max-w-prose text-sm leading-relaxed text-ink-secondary">
+                  Connect your WhatsApp Business Account to send campaigns and reply to customers from here.
+                </p>
+                <ConnectWhatsappButton connection={connection} onConnected={setConnection} />
+              </div>
+            ) : (
+              <ConnectionCard connection={connection} />
+            )}
+          </Card>
+
           <Card>
             <h2 className="mb-4 text-lg text-ink">Account health</h2>
             <dl className="space-y-3.5 text-sm">
