@@ -22,6 +22,7 @@ import {
 } from "@/components/ui";
 import { ConnectWhatsappButton } from "@/components/connect-whatsapp";
 import { ConnectionCard, PURPOSE_BADGE, PURPOSE_LABEL, QUALITY_BADGE } from "@/components/connection-card";
+import { VerifyNumberModal } from "@/components/verify-number";
 import {
   Account,
   AutoReplyRule,
@@ -130,7 +131,7 @@ export default function SettingsPage() {
           {active === "account" && <AccountSection account={account} onUpdated={setAccount} />}
           {active === "workspace" && <WorkspaceSection role={account.role} />}
           {active === "whatsapp" && <WhatsappSection settings={settings} onSaved={setSettings} />}
-          {active === "numbers" && <NumbersSection role={account.role} />}
+          {active === "numbers" && <NumbersSection role={account.role} simulated={settings.simulated} />}
           {active === "automation" && <AutomationSection settings={settings} onSaved={setSettings} />}
           {active === "team" && <TeamSection role={account.role} />}
           {active === "danger" && <DangerSection role={account.role} />}
@@ -788,7 +789,7 @@ function retiresOnRemove(line: PhoneNumber): boolean {
   return line.registered || line.deactivated_at !== null || line.thread_count > 0;
 }
 
-function NumbersSection({ role }: { role: Account["role"] }) {
+function NumbersSection({ role, simulated }: { role: Account["role"]; simulated: boolean }) {
   const toast = useToast();
   const isOwner = role === "owner";
 
@@ -797,6 +798,7 @@ function NumbersSection({ role }: { role: Account["role"] }) {
   const [error, setError] = useState<string | null>(null);
 
   const [modal, setModal] = useState<{ mode: "add" } | { mode: "edit"; line: PhoneNumber } | null>(null);
+  const [verify, setVerify] = useState<PhoneNumber | null>(null);
   const [remove, setRemove] = useState<PhoneNumber | null>(null);
   const [removing, setRemoving] = useState(false);
 
@@ -937,6 +939,7 @@ function NumbersSection({ role }: { role: Account["role"] }) {
                 line={n}
                 isOwner={isOwner}
                 onEdit={() => setModal({ mode: "edit", line: n })}
+                onVerify={() => setVerify(n)}
                 onRemove={() => setRemove(n)}
               />
             ))}
@@ -977,6 +980,20 @@ function NumbersSection({ role }: { role: Account["role"] }) {
         }}
       />
 
+      {/* Keyed per line so reopening a different row starts its own flow, and so
+          a background refetch (which this modal itself triggers) never remounts
+          the flow out from under a half-typed code. */}
+      {verify && (
+        <VerifyNumberModal
+          key={`verify-${verify.id}`}
+          open
+          line={verify}
+          simulatedConnection={simulated}
+          onClose={() => setVerify(null)}
+          onLineChanged={load}
+        />
+      )}
+
       {/* Two outcomes wear one button, so the dialog names the one that will
           actually happen — decided from the same facts the API decides on. */}
       <ConfirmDialog
@@ -1007,11 +1024,26 @@ function NumbersSection({ role }: { role: Account["role"] }) {
   );
 }
 
-function LineRow({ line, isOwner, onEdit, onRemove }: { line: PhoneNumber; isOwner: boolean; onEdit: () => void; onRemove: () => void }) {
+function LineRow({
+  line,
+  isOwner,
+  onEdit,
+  onVerify,
+  onRemove,
+}: {
+  line: PhoneNumber;
+  isOwner: boolean;
+  onEdit: () => void;
+  onVerify: () => void;
+  onRemove: () => void;
+}) {
   const retired = line.deactivated_at !== null;
   // Ownership and sendability are separate facts: Meta can have confirmed who
   // owns the number while the line still isn't attached and sends nothing.
   const unverified = !!line.code_verification_status && line.code_verification_status !== "VERIFIED";
+  // What the verification flow actually fixes: either half missing means the
+  // line isn't finished. Same test the API's two endpoints exist for.
+  const needsVerification = !retired && (!line.registered || line.code_verification_status !== "VERIFIED");
   // Same branch the dialog and the API use, so the button never promises the
   // wrong outcome.
   const removeLabel = retiresOnRemove(line) ? "Retire" : "Remove";
@@ -1078,22 +1110,29 @@ function LineRow({ line, isOwner, onEdit, onRemove }: { line: PhoneNumber; isOwn
       </div>
 
       {/* Explanations only when something is wrong — the row is dense enough. */}
-      {retired ? (
+      {retired && (
         <p className="mt-1.5 max-w-prose text-xs leading-relaxed text-ink-secondary">
           Retired — it no longer sends or receives. Its conversations and messages stay exactly where they are.
         </p>
-      ) : (
-        !line.registered && (
-          <p className="mt-1.5 max-w-prose text-xs leading-relaxed text-warning">
-            This number is on your account but isn&apos;t registered on the WhatsApp Business Platform yet, so nothing
-            will send from it.
-          </p>
-        )
       )}
-      {!retired && line.registered && unverified && (
-        <p className="mt-1.5 max-w-prose text-xs leading-relaxed text-ink-secondary">
-          Meta hasn&apos;t confirmed ownership of this number yet.
-        </p>
+
+      {/* One remedy, in one place: the fix sits with the explanation of what's
+          wrong rather than as a third verb in the row's action cluster, where it
+          would read as routine maintenance instead of the thing standing between
+          this line and its first message. */}
+      {needsVerification && (
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-2xl bg-warning-soft px-4 py-3">
+          <p className="max-w-prose flex-1 basis-64 text-xs leading-relaxed text-warning">
+            {!line.registered
+              ? "This number is on your account but isn't registered on the WhatsApp Business Platform yet, so nothing will send from it. Verify the number to register it and start sending."
+              : "Meta hasn't confirmed ownership of this number yet. Verify it to keep this line in good standing."}
+          </p>
+          {isOwner && (
+            <Button variant="primary" onClick={onVerify} aria-label={`Verify ${line.label}`}>
+              Verify number
+            </Button>
+          )}
+        </div>
       )}
     </li>
   );

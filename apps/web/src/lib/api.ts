@@ -8,9 +8,18 @@ const USER_KEY = "sandesh.user";
 
 export class ApiError extends Error {
   status: number;
-  constructor(message: string, status: number) {
+  /**
+   * The decoded error response, kept whole. Some endpoints ship the affected
+   * record alongside the message because the failure still moved state — number
+   * verification is the clearest case: a request that errors may already have
+   * sent a code, or have verified the line and failed only at registration. The
+   * caller redraws from this instead of assuming nothing changed.
+   */
+  body: unknown;
+  constructor(message: string, status: number, body: unknown = null) {
     super(message);
     this.status = status;
+    this.body = body;
   }
 }
 
@@ -59,6 +68,6 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   }
 
   const json = await res.json().catch(() => ({}));
-  if (!res.ok) throw new ApiError(json.error ?? `Request failed (${res.status})`, res.status);
+  if (!res.ok) throw new ApiError(json.error ?? `Request failed (${res.status})`, res.status, json);
   return json as T;
 }
