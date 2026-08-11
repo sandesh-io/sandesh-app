@@ -31,7 +31,7 @@ RUN npm ci
 
 FROM base AS build
 
-ARG NEXT_PUBLIC_API_URL="https://api.sandesh.businessphonesystem.org/api"
+ARG NEXT_PUBLIC_API_URL="https://api-sandesh.businessphonesystem.org/api"
 ENV NEXT_PUBLIC_API_URL="$NEXT_PUBLIC_API_URL" \
     NODE_ENV="production"
 

@@ -33,24 +33,27 @@ Four containers, one `kamal` docker network, one `kamal-proxy`:
 ### Routing, and why it matters
 
 **Two hostnames, and they are not the same.** The API answers on its own
-subdomain — `api.sandesh.businessphonesystem.org`, the Cloudflare tunnel's
+subdomain — `api-sandesh.businessphonesystem.org`, the Cloudflare tunnel's
 destination (`proxy.hosts` in `apps/api/config/deploy.yml`). The web app is
 served separately on `sandesh.businessphonesystem.org`.
 
 `kamal-proxy` serves only `/api/*` on that subdomain, stripping the prefix: the
-caller hits `https://api.sandesh.businessphonesystem.org/api/v1/campaigns` and
+caller hits `https://api-sandesh.businessphonesystem.org/api/v1/campaigns` and
 Rails sees `/v1/campaigns`. Anything outside `/api/*` 404s at the proxy before
 it ever reaches the app.
 
 **The browser is cross-origin.** Separate hostnames mean CORS is load-bearing,
 not decorative: `WEB_ORIGIN` in `apps/api/config/deploy.yml` must name the web
-app's origin exactly, because `config/initializers/cors.rb` allows that single
-origin and nothing else. A wrong value blocks every call the app makes.
+app's origin exactly, because `config/initializers/cors.rb` allows it and
+nothing else. A wrong value blocks every call the app makes. `WEB_ORIGIN` stays
+a single value — the mailers parse it to build invite links — so any *further*
+browser origin goes in `CORS_EXTRA_ORIGINS` (comma-separated), which is how a
+local `apps/web` is allowed to talk to the deployed API.
 
 The web app points at the API with an absolute base URL:
 
 ```
-NEXT_PUBLIC_API_URL=https://api.sandesh.businessphonesystem.org/api
+NEXT_PUBLIC_API_URL=https://api-sandesh.businessphonesystem.org/api
 ```
 
 That value is **inlined into the client bundle at build time** (it is the
@@ -69,9 +72,9 @@ per-IP login/signup throttles.
 
 **The Meta callback URLs carry both the subdomain and the `/api` prefix:**
 
-- Webhook: `https://api.sandesh.businessphonesystem.org/api/webhooks/whatsapp`
-- Deauthorize: `https://api.sandesh.businessphonesystem.org/api/meta/deauthorize`
-- Data deletion: `https://api.sandesh.businessphonesystem.org/api/meta/data-deletion`
+- Webhook: `https://api-sandesh.businessphonesystem.org/api/webhooks/whatsapp`
+- Deauthorize: `https://api-sandesh.businessphonesystem.org/api/meta/deauthorize`
+- Data deletion: `https://api-sandesh.businessphonesystem.org/api/meta/data-deletion`
 
 ## One-time setup
 
@@ -133,31 +136,51 @@ ssh sandesh docker --version
 
 No A record points at the instance and no port opens. Instead:
 
-```bash
-# on the box
-cloudflared tunnel login                 # one-time browser auth
-cloudflared tunnel create sandesh-dev
-cloudflared tunnel route dns sandesh-dev api.sandesh.businessphonesystem.org
+The tunnel is **remotely managed** (Zero Trust dashboard → Networks → Tunnels),
+not driven by a local `config.yml`. The box only holds the connector token:
+
+```
+# systemd unit on the box
+cloudflared --no-autoupdate tunnel run --token-file /etc/cloudflared/token
 ```
 
-`/etc/cloudflared/config.yml` forwards everything to the proxy. The service is
-`localhost:80` — kamal-proxy's port, **not** the app container's 3451; the
-proxy is what applies the `/api` routing and the health check:
+The public hostname is configured in the dashboard and must route to
+**`http://localhost:80`** — kamal-proxy's port, **not** the app container's
+3451; the proxy is what applies the `/api` routing and the health check.
+Dashboard DNS creates the proxied CNAME automatically.
+
+The equivalent local config, if the tunnel is ever converted to file-managed:
 
 ```yaml
 tunnel: <tunnel-id>
 credentials-file: /etc/cloudflared/<tunnel-id>.json
 ingress:
-  - hostname: api.sandesh.businessphonesystem.org
+  - hostname: api-sandesh.businessphonesystem.org
     service: http://localhost:80
   - service: http_status:404
 ```
 
-The hostname here must match `proxy.hosts` in `apps/api/config/deploy.yml`
+The hostname must match `proxy.hosts` in `apps/api/config/deploy.yml`
 exactly — kamal-proxy routes by `Host` header and 404s anything else.
 
-Run it as a service (`cloudflared service install`). The tunnel is outbound-only
-— it fits the same zero-ingress model as SSM.
+**Keep the API hostname one label deep.** Cloudflare Universal SSL covers the
+apex and `*.businessphonesystem.org` only. A nested name like
+`api.sandesh.businessphonesystem.org` gets no certificate and every HTTPS call
+dies at the edge with `sslv3 alert handshake failure` before it reaches the
+tunnel — the reason this host is `api-sandesh…` and not `api.sandesh…`. Nesting
+requires Advanced Certificate Manager.
+
+The tunnel is outbound-only — it fits the same zero-ingress model as SSM.
+
+Verify the whole chain after any hostname change:
+
+```bash
+curl -sS -o /dev/null -w '%{http_code}\n' https://api-sandesh.businessphonesystem.org/api/up   # 200
+```
+
+200 proves TLS at the edge, the tunnel, kamal-proxy's `Host` match and the
+`/api` strip all line up — a request sent straight to the app container would
+404, since Rails knows `/up`, not `/api/up`.
 
 ### 4. Hostnames
 
@@ -166,9 +189,10 @@ where each one lives:
 
 | Value | Where | Set to |
 |---|---|---|
-| API host | `proxy.hosts`, `apps/api/config/deploy.yml` | `api.sandesh.businessphonesystem.org` |
-| Web origin (CORS + invite/mailer links) | `WEB_ORIGIN` / `MAILER_HOST`, same file | `sandesh.businessphonesystem.org` |
-| API base URL for the browser | `ARG NEXT_PUBLIC_API_URL`, `apps/web/Dockerfile` | `https://api.sandesh.businessphonesystem.org/api` |
+| API host | `proxy.hosts`, `apps/api/config/deploy.yml` | `api-sandesh.businessphonesystem.org` |
+| Web origin (invite/mailer links + CORS) | `WEB_ORIGIN` / `MAILER_HOST`, same file | `sandesh.businessphonesystem.org` |
+| Extra CORS origins | `CORS_EXTRA_ORIGINS`, same file | `http://localhost:3450` |
+| API base URL for the browser | `ARG NEXT_PUBLIC_API_URL`, `apps/web/Dockerfile` | `https://api-sandesh.businessphonesystem.org/api` |
 
 The registry username is the `sandesh-io` GitHub org. It matters only for
 manual deploys, where the GHCR PAT (scope: `write:packages`) belongs to that

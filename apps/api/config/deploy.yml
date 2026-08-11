@@ -45,7 +45,13 @@ servers:
 #
 # The API lives on its own subdomain, so the browser IS cross-origin: the web
 # app sets NEXT_PUBLIC_API_URL to the absolute base below and CORS must allow
-# WEB_ORIGIN (config/initializers/cors.rb allows exactly one origin).
+# its origin (config/initializers/cors.rb allows WEB_ORIGIN plus
+# CORS_EXTRA_ORIGINS, and nothing else).
+#
+# The subdomain is ONE label deep on purpose. Cloudflare Universal SSL covers
+# the apex and *.businessphonesystem.org only, so a nested name like
+# api.sandesh.businessphonesystem.org gets no certificate and every HTTPS call
+# dies at the edge with a TLS handshake failure before it reaches the tunnel.
 #
 # The /api prefix is kept on top of that subdomain. `strip_path_prefix` means
 # the caller hits https://HOST/api/v1/... and Rails sees /v1/...; anything
@@ -56,7 +62,7 @@ servers:
 proxy:
   ssl: false
   hosts:
-    - api.sandesh.businessphonesystem.org
+    - api-sandesh.businessphonesystem.org
   path_prefix: /api
   # kamal-proxy strips the prefix before forwarding (its default; stated here
   # because the whole /api ↔ Rails-routes mapping hangs off it).
@@ -119,10 +125,14 @@ env:
     GOOD_JOB_MAX_THREADS: 2
 
     # The WEB app's origin, NOT this API's host. Invite links and mailer URLs
-    # point here, and cors.rb allows exactly this one origin — a wrong value
-    # blocks every browser call the app makes.
+    # are built from it, so it stays a single value — a wrong one sends users
+    # to a dead host and blocks every browser call the app makes.
     WEB_ORIGIN: https://sandesh.businessphonesystem.org
     MAILER_HOST: sandesh.businessphonesystem.org
+    # Additional browser origins allowed through CORS (comma-separated), for
+    # running apps/web locally against this deployed API. Adds nothing on its
+    # own: callers still need a valid bearer token.
+    CORS_EXTRA_ORIGINS: http://localhost:3450
 
     WHATSAPP_GRAPH_VERSION: v25.0
     # META_APP_ID: ""          # Embedded Signup; the secret is below
