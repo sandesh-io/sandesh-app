@@ -52,8 +52,8 @@ host, and both must be live before App Review will pass:
 
 On the deployed stack the API has its own subdomain and kamal-proxy mounts it
 at `/api`, so `<public-host>` there is
-`api.sandesh.businessphonesystem.org/api` — e.g.
-`https://api.sandesh.businessphonesystem.org/api/meta/deauthorize`.
+`api-sandesh.businessphonesystem.org/api` — e.g.
+`https://api-sandesh.businessphonesystem.org/api/meta/deauthorize`.
 See [`DEPLOY.md`](DEPLOY.md). A local tunnel points straight at `:3451` and
 takes no prefix.
 
@@ -132,7 +132,7 @@ webhook. The endpoint is `POST /webhooks/whatsapp` on the API (`:3451`).
 2. Meta app → **WhatsApp → Configuration → Webhook**:
    - Callback URL: `https://<public-host>/webhooks/whatsapp` — on the deployed
      stack that is
-     `https://api.sandesh.businessphonesystem.org/api/webhooks/whatsapp`
+     `https://api-sandesh.businessphonesystem.org/api/webhooks/whatsapp`
      (see `DEPLOY.md`)
    - Verify token: exactly your `WHATSAPP_VERIFY_TOKEN`
 3. Click **Verify and save** — Meta performs the handshake against the API.
