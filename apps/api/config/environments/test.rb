@@ -47,4 +47,9 @@ Rails.application.configure do
 
   # Raise error when a before_action's only/except options reference missing actions.
   config.action_controller.raise_on_missing_callback_actions = true
+
+  # Connection specs synthesise a handshake with no Origin header, which the
+  # allowlist would refuse. The allowlist itself is asserted against production
+  # config, not exercised here.
+  config.action_cable.disable_request_forgery_protection = true
 end
