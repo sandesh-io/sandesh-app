@@ -12,14 +12,14 @@ module Whatsapp
     # message. See Whatsapp::Error::TERMINAL.
     TOKEN_INVALID = 190
 
-    Result = Data.define(:ok, :wa_message_id, :error, :error_code) do
+    # `retryable` is decided at the point of failure rather than derived from
+    # the code alone, because the same code means different things depending on
+    # how it arrived: an unmapped code inside a 500 is Meta's problem and worth
+    # another attempt, while the identical code inside a 400 is ours and never
+    # will be.
+    Result = Data.define(:ok, :wa_message_id, :error, :error_code, :retryable) do
       def ok? = ok
-
-      def retryable?
-        return false if ok
-
-        error_code.nil? || Whatsapp::Error::RETRYABLE.key?(error_code.to_i)
-      end
+      def retryable? = !ok && retryable
     end
 
     # `live?` is derived from credential presence (see Workspace#live?), so this
@@ -144,17 +144,29 @@ module Whatsapp
       json = JSON.parse(response.body) rescue {}
 
       if response.is_a?(Net::HTTPSuccess)
-        Result.new(ok: true, wa_message_id: json.dig("messages", 0, "id"), error: nil, error_code: nil)
+        Result.new(ok: true, wa_message_id: json.dig("messages", 0, "id"), error: nil, error_code: nil, retryable: false)
       else
         code = json.dig("error", "code")
         raw = json.dig("error", "message") || "HTTP #{response.code}"
         verdict = Whatsapp::Error.interpret(code, raw)
         flag_connection_lost(verdict.copy) if code.to_i == TOKEN_INVALID
-        Result.new(ok: false, wa_message_id: nil, error: verdict.copy, error_code: code)
+        Result.new(ok: false, wa_message_id: nil, error: verdict.copy, error_code: code,
+                   retryable: verdict.retryable? || transient_server_error?(response, code))
       end
     rescue Timeout::Error, SystemCallError, OpenSSL::SSL::SSLError => e
-      # error_code nil + ok false ⇒ retryable (transient network trouble).
-      Result.new(ok: false, wa_message_id: nil, error: "Network error reaching WhatsApp: #{e.class}", error_code: nil)
+      Result.new(ok: false, wa_message_id: nil, error: "Network error reaching WhatsApp: #{e.class}",
+                 error_code: nil, retryable: true)
+    end
+
+    # A 5xx is Meta failing to answer, not Meta's answer. Without this an
+    # unmapped code arriving inside a 502 is treated as a considered verdict
+    # and the send is abandoned on the first try.
+    #
+    # A documented-terminal code still wins: Meta occasionally returns one with
+    # a 500, and "this number is not on WhatsApp" does not become true again
+    # because the response envelope said 500.
+    def transient_server_error?(response, code)
+      response.code.to_i >= 500 && !Whatsapp::Error.terminal?(code)
     end
 
     # Meta publishes no expiry for a business integration system user token and
