@@ -101,7 +101,8 @@ class WebhookProcessJob < ApplicationJob
     # workspace, and Meta would keep redelivering forever.
     error = "unroutable phone_number_id: #{unrouted.uniq.join(', ')}" if unrouted.any?
     Rails.logger.warn("WebhookProcessJob: #{error} (event #{event.id})") if error
-    event.update!(processed_at: Time.current, processing_error: error)
+    event.update!(processed_at: Time.current, processing_error: error,
+                  **observability_stamps(event.payload))
   rescue StandardError => e
     event&.update(processing_error: e.message)
     raise
@@ -178,6 +179,50 @@ class WebhookProcessJob < ApplicationJob
   def entry_time(entry)
     ts = entry["time"].to_i
     ts.positive? ? Time.zone.at(ts) : nil
+  end
+
+  # Which account this payload belonged to, and when Meta says the thing it
+  # reports actually happened. Together they turn the webhook_events table into
+  # a per-tenant lag measurement — the one operational signal that cannot be
+  # reconstructed after the fact, because nothing else remembers Meta's clock.
+  #
+  # Stamped at the end of processing rather than at ingest: the controller's
+  # job is to return 200 fast (Meta retries non-200s aggressively), and neither
+  # value is knowable without parsing the payload.
+  def observability_stamps(payload)
+    { waba_id: resolve_waba_id(payload), event_at: meta_event_time(payload) }
+  end
+
+  # `entry.id` is the WABA id on every WhatsApp webhook, including message
+  # events. Resolving it here is a lookup for observability only — it grants no
+  # routing authority, which still fails closed by phone number.
+  def resolve_waba_id(payload)
+    ids = Array(payload["entry"]).filter_map { |entry| entry["id"].to_s.presence }.uniq
+    return nil unless ids.one?
+
+    Waba.where(waba_id: ids.first).pick(:id)
+  end
+
+  # The newest Meta timestamp in the payload. Newest rather than oldest so a
+  # batch that includes an old redelivery doesn't report a lag of hours for
+  # work that arrived seconds ago.
+  #
+  # Future timestamps are dropped rather than clamped: a clock-skewed event
+  # would otherwise report as zero lag and quietly flatten the measurement.
+  def meta_event_time(payload)
+    stamps = Array(payload["entry"]).flat_map do |entry|
+      value_stamps = Array(entry["changes"]).flat_map do |change|
+        value = change["value"] || {}
+        (Array(value["messages"]) + Array(value["statuses"])).map { |item| item["timestamp"].to_i }
+      end
+      value_stamps << entry["time"].to_i
+    end
+
+    newest = stamps.select(&:positive?).max
+    return nil unless newest
+
+    at = Time.zone.at(newest)
+    at <= Time.current ? at : nil
   end
 
   # True when this event predates the one already recorded on the row. Both

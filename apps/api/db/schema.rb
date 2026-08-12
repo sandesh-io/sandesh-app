@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_08_07_170000) do
+ActiveRecord::Schema[8.1].define(version: 2026_08_12_100000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -79,6 +79,20 @@ ActiveRecord::Schema[8.1].define(version: 2026_08_07_170000) do
     t.bigint "workspace_id", null: false
     t.index ["workspace_id", "shortcut"], name: "index_canned_replies_on_workspace_id_and_shortcut", unique: true
     t.index ["workspace_id"], name: "index_canned_replies_on_workspace_id"
+  end
+
+  create_table "connection_events", force: :cascade do |t|
+    t.datetime "created_at", null: false
+    t.string "from_status"
+    t.text "reason"
+    t.string "to_status", null: false
+    t.bigint "waba_id", null: false
+    t.bigint "workspace_id", null: false
+    t.index ["waba_id", "created_at"], name: "index_connection_events_on_waba_id_and_created_at"
+    t.index ["waba_id"], name: "index_connection_events_on_waba_id"
+    t.index ["workspace_id"], name: "index_connection_events_on_workspace_id"
+    t.check_constraint "from_status IS NULL OR (from_status::text = ANY (ARRAY['not_connected'::character varying, 'connecting'::character varying, 'connected'::character varying, 'connection_lost'::character varying, 'disconnected'::character varying]::text[]))", name: "connection_events_from_status_check"
+    t.check_constraint "to_status::text = ANY (ARRAY['not_connected'::character varying, 'connecting'::character varying, 'connected'::character varying, 'connection_lost'::character varying, 'disconnected'::character varying]::text[])", name: "connection_events_to_status_check"
   end
 
   create_table "consent_events", force: :cascade do |t|
@@ -496,11 +510,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_08_07_170000) do
   create_table "webhook_events", force: :cascade do |t|
     t.datetime "created_at", null: false
     t.string "dedupe_key", null: false
+    t.datetime "event_at"
     t.jsonb "payload", null: false
     t.datetime "processed_at"
     t.text "processing_error"
     t.datetime "updated_at", null: false
+    t.bigint "waba_id"
     t.index ["dedupe_key"], name: "index_webhook_events_on_dedupe_key", unique: true
+    t.index ["waba_id"], name: "index_webhook_events_on_waba_id"
   end
 
   create_table "workspaces", force: :cascade do |t|
@@ -546,6 +563,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_08_07_170000) do
   add_foreign_key "campaigns", "phone_numbers"
   add_foreign_key "campaigns", "workspaces"
   add_foreign_key "canned_replies", "workspaces"
+  add_foreign_key "connection_events", "wabas"
+  add_foreign_key "connection_events", "workspaces"
   add_foreign_key "consent_events", "contacts"
   add_foreign_key "consent_events", "workspaces"
   add_foreign_key "contacts", "workspaces"
@@ -576,4 +595,5 @@ ActiveRecord::Schema[8.1].define(version: 2026_08_07_170000) do
   add_foreign_key "users", "workspaces", on_delete: :cascade
   add_foreign_key "wabas", "meta_businesses"
   add_foreign_key "wabas", "workspaces"
+  add_foreign_key "webhook_events", "wabas"
 end
