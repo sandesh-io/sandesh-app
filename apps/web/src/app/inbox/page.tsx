@@ -4,6 +4,7 @@ import { useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { renderTemplate } from "@/lib/format";
+import { useInboxStream, type InboxEvent } from "@/hooks/use-inbox-stream";
 import {
   Badge, Button, Card, EmptyState, ErrorRetry, IconButton, PageSkeleton, SegmentedTabs, Select,
   TextInput, useToast,
@@ -15,6 +16,16 @@ import {
 } from "@/lib/types";
 
 type Filter = "all" | "mine" | "unassigned" | "open" | "resolved";
+
+// Poll cadence. Realtime is additive (docs/REALTIME.md): the socket is the fast
+// path and the poll is the safety net, slowed while the socket is up rather
+// than deleted. A dropped socket falls straight back to the old cadence.
+const LIST_POLL_MS = 5_000;
+const THREAD_POLL_MS = 4_000;
+const LIVE_POLL_MS = 30_000;
+// One inbound message emits both message.created and conversation.updated;
+// coalesce so the burst costs one refetch, not two.
+const EVENT_COALESCE_MS = 150;
 
 const statusChip: Record<ConversationStatus, { variant: "success" | "warning" | "info" | "default"; label: string }> = {
   open: { variant: "success", label: "Open" },
@@ -161,19 +172,49 @@ function InboxContent() {
       .catch(() => {});
   }, []);
 
+  // Realtime (docs/REALTIME.md). An event carries ids only, so each one becomes
+  // a refetch through the ordinary authorised endpoints — the socket never
+  // becomes a second, unguarded way to read data.
+  const pending = useRef<{ timer: ReturnType<typeof setTimeout> | null; thread: boolean }>({ timer: null, thread: false });
+
+  const onInboxEvent = useCallback((event: InboxEvent) => {
+    if (event.conversation_id === selected) pending.current.thread = true;
+    if (pending.current.timer) return;
+    pending.current.timer = setTimeout(() => {
+      const wantThread = pending.current.thread;
+      pending.current = { timer: null, thread: false };
+      loadList();
+      if (wantThread) loadThread();
+    }, EVENT_COALESCE_MS);
+  }, [selected, loadList, loadThread]);
+
+  const { connected: live } = useInboxStream(onInboxEvent);
+
+  useEffect(() => () => { if (pending.current.timer) clearTimeout(pending.current.timer); }, []);
+
   useEffect(() => {
     const t = setTimeout(loadList, query ? 300 : 0);
-    const iv = setInterval(loadList, 5000);
-    return () => { clearTimeout(t); clearInterval(iv); };
+    return () => clearTimeout(t);
   }, [loadList, query]);
 
   useEffect(() => {
     setThread(null);
     loadThread();
     if (selected != null) api(`/v1/conversations/${selected}/read`, { method: "PATCH" }).then(loadList).catch(() => {});
-    const iv = setInterval(loadThread, 4000);
-    return () => clearInterval(iv);
   }, [loadThread]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // The fallback polls, kept out of the effects above so that the socket coming
+  // up only changes the interval — it must not re-run the thread open, which
+  // blanks the pane and re-marks it read.
+  useEffect(() => {
+    const iv = setInterval(loadList, live ? LIVE_POLL_MS : LIST_POLL_MS);
+    return () => clearInterval(iv);
+  }, [loadList, live]);
+
+  useEffect(() => {
+    const iv = setInterval(loadThread, live ? LIVE_POLL_MS : THREAD_POLL_MS);
+    return () => clearInterval(iv);
+  }, [loadThread, live]);
 
   async function convoAction(path: string, body?: object) {
     if (selected == null) return;
@@ -206,7 +247,18 @@ function InboxContent() {
   return (
     <div className="animate-fade-in">
       <div className="mb-5">
-        <h1 className="text-[2.1rem] leading-tight text-ink">Inbox</h1>
+        <div className="flex items-baseline gap-3">
+          <h1 className="text-[2.1rem] leading-tight text-ink">Inbox</h1>
+          {/* Socket state, not account state — "Live" is taken, it means a real
+              Meta account. Silent when the socket is down: polling covers it,
+              and an alarm for a fallback working as designed is noise. */}
+          {live && (
+            <span className="flex items-center gap-1.5 font-mono text-[0.7rem] uppercase tracking-wider text-ink-secondary">
+              <span className="h-1.5 w-1.5 rounded-full bg-accent" aria-hidden />
+              Realtime
+            </span>
+          )}
+        </div>
         <p className="mt-1 text-sm text-ink-secondary">
           {ownView
             ? "The WhatsApp conversations assigned to you — resolve and reply with AI help."

@@ -154,6 +154,35 @@ Coverage: `spec/channels/inbox_channel_spec.rb` (stream selection, tenancy),
 isolation), `spec/services/inbox/broadcast_paths_spec.rb` (which write paths
 fire and which stay silent).
 
+## The client
+
+`apps/web/src/hooks/use-inbox-stream.ts`, on top of `@rails/actioncable` and
+`src/lib/cable.ts`. It reports two things: *something changed* and *is the
+socket up*. Both matter — the second is what slows the fallback poll.
+
+Action Cable's own reconnect is deliberately unused. It replays the URL the
+consumer was built with, and that URL holds a one-minute ticket, so every retry
+past the first minute would be rejected forever. Instead each attempt mints a
+fresh ticket and builds a fresh consumer, backing off 1s → 30s and resetting on
+a successful connect. Returning to a backgrounded tab retries immediately rather
+than waiting out a backoff the tab spent asleep accumulating.
+
+An event carries ids, so the handler refetches through the ordinary authorised
+endpoints — the socket never becomes a second, unguarded way to read data. A
+single inbound emits both `message.created` and `conversation.updated`, so the
+burst is coalesced into one refetch pass.
+
+**Polling stays.** It is the fallback, not a leftover: 5s list / 4s thread while
+the socket is down, 30s for both while it is up. Deleting the polls is a
+separate decision, once realtime has run in production for a while.
+
+`NEXT_PUBLIC_REALTIME=off` disables the socket entirely and leaves the fast
+polls — the kill switch if realtime misbehaves in front of a customer.
+
+The header shows a small **Realtime** marker while the socket is up, and nothing
+while it is down: "Live" already means a real Meta account in this product, and
+a fallback working as designed does not deserve an alarm.
+
 ## Connections and threads
 
 Channel callbacks run on Cable's own worker pool, not Puma's threads, and each
@@ -215,6 +244,13 @@ curl -isS --http1.1 -o /dev/null -D - \
   -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
   -H 'Origin: https://<allowed-origin>' \
   'https://api-sandesh.businessphonesystem.org/api/cable?ticket=<ticket>'
+```
+
+Verified end to end against local Puma, over a real socket: login → mint ticket
+→ `welcome` → `confirm_subscription` → `PATCH /v1/conversations/:id/status` →
+
+```json
+{"event":"conversation.updated","conversation_id":6,"contact_id":14,"phone_number_id":3,"at":"..."}
 ```
 
 ## Testing
