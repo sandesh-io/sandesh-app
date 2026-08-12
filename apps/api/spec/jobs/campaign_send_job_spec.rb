@@ -136,4 +136,67 @@ RSpec.describe CampaignSendJob do
       expect(MockLifecycleJob).not_to have_been_enqueued
     end
   end
+
+  # GoodJob enforces these limits only under its own adapter, and the suite
+  # runs on the :test adapter — so what is testable here is the thing that
+  # actually goes wrong: the key that decides who shares a budget, and the
+  # rescue order that decides whether a throttled job survives.
+  describe "fair sharing between tenants" do
+    let(:waba) { create(:waba, workspace:) }
+
+    it "keys on the sending line's WABA" do
+      line = create(:phone_number, workspace:, waba:)
+      campaign.update!(phone_number: line)
+
+      expect(described_class.concurrency_key(campaign.id)).to eq("campaign-sends:waba:#{waba.id}")
+    end
+
+    # Meta scopes throughput to the account, so two WABAs are two independent
+    # budgets even inside one workspace — sharing a key would throttle a tenant
+    # against itself.
+    it "gives a second WABA on the same workspace its own budget" do
+      second = create(:waba, workspace:, primary: false)
+      first_line = create(:phone_number, workspace:, waba:)
+      second_line = create(:phone_number, workspace:, waba: second)
+      other = create(:campaign, workspace:, phone_number: second_line)
+      campaign.update!(phone_number: first_line)
+
+      expect(described_class.concurrency_key(campaign.id))
+        .not_to eq(described_class.concurrency_key(other.id))
+    end
+
+    # The pre-asset-graph fallback chain is still live. A blank key would
+    # disable the throttle silently, which is worse than a coarser one.
+    it "falls back to the workspace when the line has no WABA link" do
+      campaign.update!(phone_number: create(:phone_number, workspace:, waba: nil))
+
+      expect(described_class.concurrency_key(campaign.id)).to eq("campaign-sends:workspace:#{workspace.id}")
+    end
+
+    it "falls back to the workspace when the campaign pinned no line at all" do
+      expect(described_class.concurrency_key(campaign.id)).to eq("campaign-sends:workspace:#{workspace.id}")
+    end
+
+    # Deleted rows must not share a bucket with live ones.
+    it "gives a vanished campaign a key of its own" do
+      expect(described_class.concurrency_key(-1)).to eq("campaign-sends:unknown:-1")
+    end
+
+    # ConcurrencyExceededError descends from StandardError, and Rails resolves
+    # a raised error by walking rescue_handlers in REVERSE registration order —
+    # last declaration wins. If the generic three-attempt rule won this lookup,
+    # a job merely waiting its turn would exhaust its budget and be discarded,
+    # losing sends under exactly the load the throttle exists to survive. So
+    # the assertion has to walk the list the same direction Rails does.
+    it "retries a throttled job forever instead of spending its attempt budget" do
+      throttled = GoodJob::ActiveJobExtensions::Concurrency::ConcurrencyExceededError
+      matched = described_class.rescue_handlers.reverse_each.find { |klass, _| throttled <= klass.constantize }
+
+      expect(matched.first).to eq(throttled.name)
+      # And the winner must be OUR declaration, not the one GoodJob registers
+      # when the module is included — that one is first in the list, so a
+      # forward search would pass even with the guard deleted.
+      expect(described_class.rescue_handlers.last.first).to eq(throttled.name)
+    end
+  end
 end

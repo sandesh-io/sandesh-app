@@ -9,6 +9,13 @@ Rails.application.configure do
     # Tunable per role: the deployed worker runs lean on a 2 GiB box
     # (apps/api/config/deploy.yml), dev keeps the roomier default.
     max_threads: ENV.fetch("GOOD_JOB_MAX_THREADS", 5).to_i,
+    # One shared pool by default (dev, test, CI). Production splits it —
+    # semicolons create SEPARATE thread pools, so a queue cannot be starved by
+    # a queue in another pool. Without that split a 10k-contact campaign owns
+    # every worker thread and the inbox stops moving until it drains:
+    # webhooks (inbound messages, receipts, STOP) sit behind the blast.
+    # See apps/api/config/deploy.yml for the deployed allocation.
+    queues: ENV.fetch("GOOD_JOB_QUEUES", "*"),
     preserve_job_records: true,     # keep history for campaign send auditing
     retry_on_unhandled_error: false,
     on_thread_error: ->(exception) { Rails.error.report(exception) },
