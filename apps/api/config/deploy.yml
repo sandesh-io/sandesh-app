@@ -120,6 +120,12 @@ env:
     # same variable). Three is deliberate on a 2 GiB box shared with the
     # worker, Postgres and the proxy.
     RAILS_MAX_THREADS: 3
+    # Action Cable's worker threads, which run channel callbacks and each check
+    # out an Active Record connection — so this is the OTHER half of the pool
+    # (config/database.yml adds the two). Spelled out rather than left to the
+    # default because raising it silently raises the connection count per app
+    # container, against Postgres's 40.
+    CABLE_WORKER_POOL: 4
     # Job execution threads. Sends are HTTP-bound, so a low count still keeps
     # the Graph API busy without growing the Ruby heap.
     GOOD_JOB_MAX_THREADS: 2
