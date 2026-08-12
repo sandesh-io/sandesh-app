@@ -13,11 +13,19 @@ module Admin
         stats: stats(workspaces),
         onboarding: onboarding_series,
         onboarding_capacity: capacity_window,
+        unhealthy_wabas: unhealthy_wabas,
         recent_workspaces: recent_rows(workspaces.first(RECENT_LIMIT))
       }
     end
 
     private
+
+    # The first operational question in production is "which tenant is
+    # broken". Only the accounts with something to say are returned — a list
+    # that includes healthy tenants is a list nobody reads.
+    def unhealthy_wabas
+      Observability::WabaHealth.fleet.reject { |report| report[:healthy] }
+    end
 
     # Meta's rolling onboarding cap, which is an app-level budget shared by
     # every tenant — so the operator is the only person who can see it whole,
