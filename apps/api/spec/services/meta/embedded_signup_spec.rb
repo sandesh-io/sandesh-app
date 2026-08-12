@@ -284,6 +284,43 @@ RSpec.describe Meta::EmbeddedSignup do
     end
   end
 
+  # Meta enforces its rolling onboarding cap at the END of the browser flow,
+  # with an opaque Graph error, after the customer has already built a Business
+  # Portfolio and verified a number. Refusing up front is the whole point.
+  describe "Meta's onboarding cap" do
+    def fill_the_window
+      Onboarding::Capacity.limit.times { create(:waba, connected_at: 1.day.ago) }
+    end
+
+    it "refuses a new connection with copy naming when a slot reopens" do
+      fill_the_window
+
+      result = run
+
+      expect(result.ok?).to be(false)
+      expect(result.error).to include("Meta allows")
+      expect(result.error).to include((1.day.ago + 7.days).strftime("%-d %b %Y"))
+      # Refused before the token exchange: no Graph call is stubbed, and
+      # WebMock would raise if one were attempted.
+      expect(workspace.reload.connection_status).to eq("not_connected")
+      expect(workspace.access_token).to be_nil
+    end
+
+    # Blocking a reconnect would strand a paying customer on a dead token
+    # because unrelated tenants happened to sign up this week.
+    it "lets a workspace recovering from a connection loss through" do
+      workspace.update!(connection_status: "connection_lost", connected_at: 60.days.ago)
+      create(:waba, workspace:, waba_id:, connected_at: 60.days.ago)
+      fill_the_window
+      stub_exchange
+      stub_debug_token
+      stub_waba
+      stub_subscribe
+
+      expect(run.ok?).to be(true)
+    end
+  end
+
   describe "failures" do
     it "leaves no partial credentials when the WABA lookup fails" do
       stub_exchange

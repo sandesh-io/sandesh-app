@@ -47,6 +47,40 @@ RSpec.describe "Admin::Dashboard" do
       expect(series.sum { |p| p["users"] }).to eq(2)
     end
 
+    # Meta's onboarding cap is an app-level budget shared by every tenant, so
+    # the operator console is the only place it can be seen whole — and the
+    # only place anyone can act on it by asking Meta to raise it.
+    it "reports the rolling onboarding window against Meta's cap" do
+      create(:waba, connected_at: 2.days.ago)
+      create(:waba, connected_at: 20.days.ago)     # outside the window
+      create(:waba, connected_at: 1.day.ago, waba_id: "mock-abc") # never reached Meta
+
+      get "/admin/dashboard", headers: headers
+      capacity = response.parsed_body["onboarding_capacity"]
+
+      expect(capacity).to include(
+        "used" => 1, "limit" => Onboarding::Capacity::DEFAULT_LIMIT,
+        "remaining" => Onboarding::Capacity::DEFAULT_LIMIT - 1,
+        "window_days" => 7, "at_cap" => false
+      )
+      expect(Time.zone.parse(capacity["frees_at"])).to be_within(1.second).of(2.days.ago + 7.days)
+    end
+
+    # "Which tenant is broken" is the first question in production. A list that
+    # includes healthy tenants is a list nobody reads, so healthy accounts are
+    # absent rather than green.
+    it "lists only the accounts with something wrong" do
+      healthy = create(:waba, connection_status: "connected")
+      broken = create(:waba, connection_status: "connection_lost")
+
+      get "/admin/dashboard", headers: headers
+      reports = response.parsed_body["unhealthy_wabas"]
+
+      expect(reports.map { |r| r["waba_id"] }).to eq([ broken.id ])
+      expect(reports.map { |r| r["waba_id"] }).not_to include(healthy.id)
+      expect(reports.sole["warnings"].first).to match(/Not connected/)
+    end
+
     it "lists the newest workspaces with volume counts" do
       older = create(:workspace, name: "Older Shop", created_at: 2.days.ago)
       create(:workspace, name: "Newer Shop")

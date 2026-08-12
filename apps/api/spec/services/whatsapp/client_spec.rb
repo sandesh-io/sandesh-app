@@ -73,6 +73,36 @@ RSpec.describe Whatsapp::Client do
       expect(result.retryable?).to be(true)
     end
 
+    # A 5xx is Meta failing to answer, not Meta's answer. Before this the
+    # unmapped code inside it read as a considered verdict and the send was
+    # abandoned on the first attempt.
+    it "retries an unmapped code that arrives inside a server error" do
+      stub_request(:post, "https://graph.facebook.com/v25.0/555001/messages")
+        .to_return(status: 503, body: { error: { code: 99_999, message: "Service unavailable" } }.to_json)
+
+      result = described_class.for(workspace.default_phone_number).send_template(contact:, template:, values: [])
+      expect(result.retryable?).to be(true)
+      expect(result.error_code).to eq(99_999)
+    end
+
+    # "This number is not on WhatsApp" does not become true again because the
+    # response envelope happened to say 500.
+    it "still refuses to retry a documented-terminal code inside a server error" do
+      stub_request(:post, "https://graph.facebook.com/v25.0/555001/messages")
+        .to_return(status: 500, body: { error: { code: 131_026, message: "Undeliverable" } }.to_json)
+
+      result = described_class.for(workspace.default_phone_number).send_template(contact:, template:, values: [])
+      expect(result.retryable?).to be(false)
+    end
+
+    it "does not retry an unmapped code that arrives with a 400" do
+      stub_request(:post, "https://graph.facebook.com/v25.0/555001/messages")
+        .to_return(status: 400, body: { error: { code: 99_999, message: "Malformed" } }.to_json)
+
+      result = described_class.for(workspace.default_phone_number).send_template(contact:, template:, values: [])
+      expect(result.retryable?).to be(false)
+    end
+
     it "fails cleanly (and retryably) instead of raising on a network timeout" do
       stub_request(:post, "https://graph.facebook.com/v25.0/555001/messages").to_timeout
 

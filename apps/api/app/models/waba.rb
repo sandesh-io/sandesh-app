@@ -14,6 +14,7 @@ class Waba < ApplicationRecord
   # the DB CHECK on both tables mirrors it.
   CONNECTION_STATUSES = Workspace::CONNECTION_STATUSES
   TOKEN_SOURCES = Workspace::TOKEN_SOURCES
+  SIMULATED_PREFIX = "mock-".freeze
 
   belongs_to :workspace
   belongs_to :meta_business, optional: true
@@ -21,8 +22,21 @@ class Waba < ApplicationRecord
   # degrades that line to the workspace fallback, which is the pre-asset-graph
   # behaviour — losing the line would take its threads and history.
   has_many :phone_numbers, dependent: :nullify
+  # dependent: :destroy and not :nullify — the history is about this account,
+  # and workspace_id is denormalised onto it so an orphan row would claim to be
+  # a tenant's connection history without saying whose account it described.
+  has_many :connection_events, dependent: :destroy
 
   encrypts :access_token
+
+  # One registration covering both, not an after_create_commit plus an
+  # after_update_commit: ActiveSupport dedupes callbacks by filter, so naming
+  # the same method twice silently keeps only the last one — and the create
+  # half disappears without a word.
+  #
+  # After commit, so a rolled-back transition leaves no trace of having
+  # happened.
+  after_commit :record_connection_event, on: %i[create update], if: :saved_change_to_connection_status?
 
   # The workspace object that just connected is still in memory holding a cached
   # `primary_waba` — nil, because it was read before this row existed. Every
@@ -37,6 +51,12 @@ class Waba < ApplicationRecord
   validates :token_source, inclusion: { in: TOKEN_SOURCES }
 
   scope :primary, -> { where(primary: true) }
+  # Fabricated ids carry a prefix no Meta id ever uses (see #simulated?). Split
+  # here rather than at each call site so the prefix stays one fact: a demo
+  # connection must not count against Meta's onboarding cap or appear in
+  # platform health, because Meta has never heard of it.
+  scope :simulated, -> { where("waba_id LIKE ?", "#{SIMULATED_PREFIX}%") }
+  scope :real, -> { where.not("waba_id LIKE ?", "#{SIMULATED_PREFIX}%") }
 
   # Meta's daily-conversation tiers, rendered the way the customer counts them:
   # unique recipients they may start a conversation with in a rolling 24 hours.
@@ -87,7 +107,7 @@ class Waba < ApplicationRecord
   def messaging_tier_label = TIER_LABELS[messaging_tier.to_s]
 
   # Fabricated by Meta::MockEmbeddedSignup — no Meta id ever carries this prefix.
-  def simulated? = waba_id.to_s.start_with?("mock-")
+  def simulated? = waba_id.to_s.start_with?(SIMULATED_PREFIX)
 
   # Records a connection against this WABA, creating the row on first connect.
   # Returns nil when the WABA id belongs to another workspace: Meta's own
@@ -128,6 +148,25 @@ class Waba < ApplicationRecord
   private_class_method :stamp_connection
 
   private
+
+  # Recorded here rather than at the six call sites that flip a connection
+  # status (send failure, health probe, webhook, verify button, deauthorize
+  # callback, reconnect), because the one that forgot would be invisible until
+  # someone went looking for it during an incident.
+  #
+  # Never raises: losing the audit trail is bad, but taking down a reconnect to
+  # protect it would be worse.
+  def record_connection_event
+    from, to = saved_change_to_connection_status
+    # On create the "previous" value is the column default, which was never a
+    # state this account was in — the row did not exist. nil says that.
+    from = nil if previously_new_record?
+
+    ConnectionEvent.create!(waba: self, workspace_id: workspace_id, from_status: from,
+                            to_status: to, reason: connection_error.presence)
+  rescue StandardError => e
+    Rails.error.report(e, context: { waba_id: id, to_status: connection_status })
+  end
 
   def reset_workspace_association
     association(:workspace).target&.association(:primary_waba)&.reset

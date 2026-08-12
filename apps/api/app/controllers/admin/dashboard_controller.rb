@@ -12,11 +12,35 @@ module Admin
       render json: {
         stats: stats(workspaces),
         onboarding: onboarding_series,
+        onboarding_capacity: capacity_window,
+        unhealthy_wabas: unhealthy_wabas,
         recent_workspaces: recent_rows(workspaces.first(RECENT_LIMIT))
       }
     end
 
     private
+
+    # The first operational question in production is "which tenant is
+    # broken". Only the accounts with something to say are returned — a list
+    # that includes healthy tenants is a list nobody reads.
+    def unhealthy_wabas
+      Observability::WabaHealth.fleet.reject { |report| report[:healthy] }
+    end
+
+    # Meta's rolling onboarding cap, which is an app-level budget shared by
+    # every tenant — so the operator is the only person who can see it whole,
+    # and the only person who can act on it (ask Meta to raise it).
+    def capacity_window
+      window = Onboarding::Capacity.window
+      {
+        used: window.used,
+        limit: window.limit,
+        remaining: window.remaining,
+        window_days: window.window_days,
+        at_cap: window.at_cap?,
+        frees_at: window.frees_at
+      }
+    end
 
     # Live-ness is derived per workspace (credential resolution), so count in
     # Ruby — same trade-off as Admin::WorkspacesController#stats.

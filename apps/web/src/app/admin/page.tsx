@@ -7,6 +7,95 @@ import { Badge, Button, Card, EmptyState, ErrorRetry, PageHeader, PageSkeleton, 
 import { AdminOnboardingChart } from "@/components/admin-onboarding-chart";
 import { ModeBadge, fmtDate } from "./workspaces/page";
 
+// Meta's rolling onboarding cap. Read it as a budget, not a statistic: at zero
+// remaining, every customer who starts Embedded Signup is refused before the
+// flow opens, and the only fix is asking Meta to raise the limit.
+function CapacityBar({ capacity }: { capacity: AdminDashboard["onboarding_capacity"] }) {
+  const { used, limit, remaining, window_days, at_cap, frees_at } = capacity;
+  const pct = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0;
+  const low = !at_cap && remaining <= 2;
+
+  return (
+    <div className="mb-6 border-b border-line pb-6">
+      <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1">
+        <span className="readout text-ink-secondary">Meta connection slots · rolling {window_days} days</span>
+        {at_cap ? (
+          <Badge variant="danger">At cap</Badge>
+        ) : low ? (
+          <Badge variant="warning">{remaining} left</Badge>
+        ) : (
+          <Badge variant="default">{remaining} left</Badge>
+        )}
+        <span className="tabular ml-auto text-sm text-ink-secondary">
+          {used} / {limit} used
+        </span>
+      </div>
+      <div className="h-1.5 w-full overflow-hidden rounded-full bg-subtle">
+        <div
+          className={`h-full ${at_cap ? "bg-danger" : low ? "bg-warning" : "bg-accent"}`}
+          style={{ width: `${pct}%` }}
+        />
+      </div>
+      <p className="mt-2 text-sm text-ink-muted">
+        {at_cap
+          ? frees_at
+            ? `New connections are refused until ${fmtDate(frees_at)}, when the oldest slot leaves the window.`
+            : "New connections are refused until a slot leaves the window."
+          : frees_at
+            ? `Oldest slot reopens ${fmtDate(frees_at)}. Reconnections never consume a slot.`
+            : "No connections in the current window."}
+      </p>
+    </div>
+  );
+}
+
+// The first operational question in production is "which tenant is broken".
+// Absence of this card is the answer when nothing is.
+function UnhealthyAccounts({ reports }: { reports: AdminDashboard["unhealthy_wabas"] }) {
+  if (reports.length === 0) return null;
+
+  return (
+    <Card className="mt-8">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="text-lg text-ink">Accounts needing attention</h2>
+          <p className="text-sm text-ink-secondary">
+            Sends, webhook lag and connection state over the last {reports[0].window_hours} hours.
+          </p>
+        </div>
+        <Badge variant="danger">{reports.length}</Badge>
+      </div>
+      <ul className="divide-y divide-line">
+        {reports.map((r) => (
+          <li key={r.waba_id} className="py-3 first:pt-0 last:pb-0">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <Link
+                href={`/admin/workspaces/${r.workspace.id}`}
+                className="font-semibold text-ink hover:text-accent-strong hover:underline"
+              >
+                {r.workspace.name}
+              </Link>
+              <span className="readout text-ink-muted">WABA {r.meta_waba_id}</span>
+              <span className="tabular ml-auto text-sm text-ink-secondary">
+                {r.sends.total} sent · {r.sends.failed} failed
+                {r.webhooks.lag_p95 !== null && ` · ${r.webhooks.lag_p95}s p95 lag`}
+              </span>
+            </div>
+            <ul className="mt-1.5 space-y-1">
+              {r.warnings.map((w) => (
+                <li key={w} className="flex gap-2 text-sm text-danger">
+                  <span aria-hidden className="mt-1.5 size-1 shrink-0 rounded-full bg-danger" />
+                  {w}
+                </li>
+              ))}
+            </ul>
+          </li>
+        ))}
+      </ul>
+    </Card>
+  );
+}
+
 export default function AdminDashboardPage() {
   const [data, setData] = useState<AdminDashboard | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -51,6 +140,8 @@ export default function AdminDashboardPage() {
             <StatCard label="Campaigns" value={s.campaigns.toLocaleString()} hint={`${s.messages.toLocaleString()} messages`} />
           </StatStrip>
 
+          <UnhealthyAccounts reports={data.unhealthy_wabas} />
+
           <Card className="mt-8">
             <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -63,6 +154,7 @@ export default function AdminDashboardPage() {
                 </Link>
               )}
             </div>
+            <CapacityBar capacity={data.onboarding_capacity} />
             <AdminOnboardingChart data={data.onboarding} />
           </Card>
 

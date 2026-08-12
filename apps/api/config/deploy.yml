@@ -33,10 +33,21 @@ servers:
     proxy: false
     env:
       clear:
-        # Worker connections: GOOD_JOB_MAX_THREADS execution threads plus the
-        # notifier, poller and cron listener. Must exceed the thread count or
-        # the capsule stalls waiting on the pool.
-        RAILS_MAX_THREADS: 6
+        # Worker connections: the execution threads below plus the notifier,
+        # poller and cron listener. Must exceed the thread count or the capsule
+        # stalls waiting on the pool. 5 execution + 3 listeners + 1 spare.
+        RAILS_MAX_THREADS: 9
+        # Three SEPARATE thread pools, not one shared pool. Semicolons split
+        # them, and the split is the whole point: without it a 10k-contact
+        # campaign owns every worker thread and inbound messages, delivery
+        # receipts and STOP handling queue behind the blast — the inbox
+        # visibly freezes for every tenant while one tenant sends.
+        #
+        # webhooks gets the most because it is the only queue a customer is
+        # waiting on in real time. The last pool EXCLUDES the other two
+        # (leading `-`) rather than using `*`, so it can't be consumed by the
+        # very queues it exists to be independent of.
+        GOOD_JOB_QUEUES: "webhooks:2;campaigns:2;-webhooks,campaigns:1"
 
 # The API is the ONLY service on this box — the web app ships to an edge host
 # (Cloudflare or similar), not here. A Cloudflare tunnel publishes the host
@@ -126,8 +137,10 @@ env:
     # default because raising it silently raises the connection count per app
     # container, against Postgres's 40.
     CABLE_WORKER_POOL: 4
-    # Job execution threads. Sends are HTTP-bound, so a low count still keeps
-    # the Graph API busy without growing the Ruby heap.
+    # Fallback thread count for any GoodJob pool that doesn't name its own.
+    # The worker's GOOD_JOB_QUEUES above names all three, so this only applies
+    # if that variable is ever removed. Sends are HTTP-bound, so a low count
+    # still keeps the Graph API busy without growing the Ruby heap.
     GOOD_JOB_MAX_THREADS: 2
 
     # The WEB app's origin, NOT this API's host. Invite links and mailer URLs

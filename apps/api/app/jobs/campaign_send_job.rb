@@ -1,16 +1,56 @@
 # Sends one campaign message to one contact. Idempotent: skips if a message
 # for this (campaign, contact) pair already exists — safe to retry.
 class CampaignSendJob < ApplicationJob
-  # A transient send failure (Meta rate limit, network): retried with backoff.
-  # Terminal Meta errors (frequency cap, missing template…) never raise this —
-  # retrying them just burns attempts against a verdict that won't change.
-  class RetryableSendError < StandardError; end
+  include GoodJob::ActiveJobExtensions::Concurrency
 
   MAX_SEND_ATTEMPTS = 3
 
+  # How many of this campaign queue's threads one WABA may hold at once. Meta
+  # rate-limits per WABA anyway, so a tenant gains nothing from a second thread
+  # that it doesn't take from every other tenant's campaign.
+  def self.sends_per_waba = ENV.fetch("CAMPAIGN_SENDS_PER_WABA", 1).to_i
+
   queue_as :campaigns
   retry_on StandardError, wait: :polynomially_longer, attempts: 3
-  retry_on RetryableSendError, wait: :polynomially_longer, attempts: MAX_SEND_ATTEMPTS + 1
+
+  # perform_limit, deliberately never enqueue_limit: enqueue_limit DISCARDS the
+  # surplus job, and a discarded campaign send is a message the customer paid
+  # for and nobody receives. Throttling execution is the goal; dropping work is
+  # not. A throttled job is re-scheduled and runs later.
+  good_job_control_concurrency_with(
+    perform_limit: -> { self.class.sends_per_waba },
+    key: -> { self.class.concurrency_key(arguments.first) }
+  )
+
+  # Registered AFTER the generic StandardError rule above so it wins the
+  # rescue_handlers lookup. ConcurrencyExceededError descends from
+  # StandardError, so without this a job that is merely waiting its turn burns
+  # the three-attempt budget and is thrown away — silently losing sends under
+  # exactly the load this throttle exists to survive.
+  retry_on GoodJob::ActiveJobExtensions::Concurrency::ConcurrencyExceededError,
+           wait: :polynomially_longer, attempts: Float::INFINITY
+
+  # One tenant's 10k-contact blast must not hold every campaign thread while
+  # another tenant's campaign waits. The WABA is the right unit: Meta scopes
+  # throughput and rate limits to the account, not to the workspace, and a
+  # workspace with two WABAs genuinely has two independent budgets.
+  #
+  # Falls back to the workspace for a line that has no WABA link yet — the
+  # pre-asset-graph fallback chain is still live (docs/ASSET_GRAPH.md), and a
+  # blank key would disable the throttle entirely rather than fail loudly.
+  def self.concurrency_key(campaign_id)
+    workspace_id, waba_id = Campaign
+      .where(id: campaign_id)
+      .joins("LEFT JOIN phone_numbers ON phone_numbers.id = campaigns.phone_number_id")
+      .pick("campaigns.workspace_id", "phone_numbers.waba_id")
+
+    return "campaign-sends:waba:#{waba_id}" if waba_id
+    return "campaign-sends:workspace:#{workspace_id}" if workspace_id
+
+    # The campaign is gone; perform will find that out and return. Keying it
+    # with the others would let deleted rows throttle live ones.
+    "campaign-sends:unknown:#{campaign_id}"
+  end
 
   def perform(campaign_id, contact_id)
     campaign = Campaign.find(campaign_id)
@@ -55,8 +95,13 @@ class CampaignSendJob < ApplicationJob
     # No message recorded yet for this contact (idempotency guard above), so a
     # retry re-attempts the send cleanly. Out of attempts → fall through and
     # record the failure so the campaign can still finalize.
+    #
+    # Rescheduled explicitly rather than by raising into retry_on, because the
+    # right delay depends on WHICH limit Meta reported — a per-recipient
+    # throttle needs minutes where a throughput limit needs seconds — and a
+    # retry_on wait: proc only ever sees the attempt number.
     if !result.ok? && result.retryable? && executions <= MAX_SEND_ATTEMPTS
-      raise RetryableSendError, result.error
+      return retry_job(wait: Whatsapp::Error.retry_delay(result.error_code, executions))
     end
 
     flag_template_out_of_sync(template, result)

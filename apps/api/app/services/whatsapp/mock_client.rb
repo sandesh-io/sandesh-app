@@ -16,7 +16,8 @@ module Whatsapp
     private
 
     def fake_success
-      Client::Result.new(ok: true, wa_message_id: "wamid.mock.#{SecureRandom.hex(8)}", error: nil, error_code: nil)
+      Client::Result.new(ok: true, wa_message_id: "wamid.mock.#{SecureRandom.hex(8)}", error: nil, error_code: nil,
+                         retryable: false)
     end
   end
 end

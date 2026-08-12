@@ -178,6 +178,20 @@ export interface AdminDashboard {
     pending_templates: number;
   };
   onboarding: AdminOnboardingPoint[];
+  // Meta's rolling cap on NEW customer connections through our one app. Shared
+  // by every tenant, so only the operator can see it whole — or act on it by
+  // asking Meta to raise it.
+  onboarding_capacity: {
+    used: number;
+    limit: number;
+    remaining: number;
+    window_days: number;
+    at_cap: boolean;
+    frees_at: string | null;
+  };
+  // Only the accounts with something to say. A list that includes healthy
+  // tenants is a list nobody reads.
+  unhealthy_wabas: WabaHealth[];
   recent_workspaces: {
     id: number;
     name: string;
@@ -187,6 +201,42 @@ export interface AdminDashboard {
     campaigns: number;
     created_at: string;
   }[];
+}
+
+// Per-WABA operational report. Three sections because they fail independently:
+// sends is our side or the customer's quality rating, webhooks is Meta's side
+// or our worker, connection is the credential.
+export interface WabaHealth {
+  waba_id: number;
+  meta_waba_id: string;
+  workspace: { id: number; name: string };
+  window_hours: number;
+  healthy: boolean;
+  warnings: string[];
+  sends: {
+    total: number;
+    sent: number;
+    delivered: number;
+    read: number;
+    failed: number;
+    // null, not 0 — no sends is not a 0% failure rate.
+    failure_rate: number | null;
+  };
+  webhooks: {
+    received: number;
+    unprocessed: number;
+    measured: number;
+    lag_p50: number | null;
+    lag_p95: number | null;
+    lag_max: number | null;
+  };
+  connection: {
+    status: string;
+    since: string | null;
+    token_verified_at: string | null;
+    losses_in_window: number;
+    recent_transitions: { from: string | null; to: string; reason: string | null; at: string }[];
+  };
 }
 
 export type AdminNotificationKind = "template_pending" | "workspace_created" | "user_joined";
