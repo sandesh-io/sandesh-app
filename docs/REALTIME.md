@@ -1,9 +1,8 @@
 # Realtime (Action Cable)
 
 The inbox needs inbound WhatsApp messages and status receipts to appear without
-a refresh. This documents the transport those updates ride on. This page covers
-the **foundation only** — connection, authentication and pubsub. Channels and
-the broadcast call sites land on top of it.
+a refresh. This documents the transport those updates ride on, the single
+channel that carries them, and the events it emits.
 
 ## Shape
 
@@ -89,6 +88,101 @@ the payload straight into the statement, so an oversized broadcast raises rather
 than truncates. Broadcast events stay thin: ids and the few fields the UI needs,
 never a serialized conversation.
 
+## Channel, streams and events
+
+One channel: `InboxChannel`. It takes no parameters — the streams come from
+`current_user` on the connection, so there is nothing a browser can send to
+point itself at another workspace. Stream names are built in one place,
+`Inbox::Broadcast`.
+
+| Stream | Who subscribes | Carries |
+|---|---|---|
+| `inbox:workspace:<id>` | everyone in the workspace | every event, while the inbox is **shared** |
+| `inbox:workspace:<id>:owners` | owners only | every event, while the inbox is **private** |
+| `inbox:user:<id>` | that user | threads assigned to them on a **private** inbox |
+
+A subscriber takes a **superset** of what it may receive, and the broadcaster
+picks the targets per event against the workspace's visibility *at that moment*.
+The other way round — deciding at subscribe — leaves a socket that opened under
+a shared inbox still receiving everything after the owner switches to private.
+`Inbox::Broadcast.targets` is a mirror of
+`ApplicationController#visible_conversations`; the two must not drift.
+
+Reassignment is the one event that has to reach a stream the thread no longer
+belongs to, so `conversation_updated(also_notify:)` adds the previous assignee's
+user stream. Without it their list keeps a row they can no longer open.
+
+### Events
+
+Every event is a **notification that something changed, never the thing that
+changed**: ids only, and the client refetches through the ordinary authorised
+endpoints. That is what keeps payloads clear of the 8000-byte `NOTIFY` ceiling,
+and what keeps visibility decided in one place rather than re-derived inside the
+broadcaster.
+
+Common fields: `event`, `conversation_id`, `contact_id`, `phone_number_id`, `at`.
+
+| Event | Extra fields | Fired by |
+|---|---|---|
+| `message.created` | `message_id`, `direction` | `Message` `after_create_commit` |
+| `message.status` | `message_id`, `status` | `Message` `after_update_commit`, on a status change |
+| `conversation.updated` | — | `Conversation` create, and updates to `assigned_user_id` / `status` / `snooze_until` / `agent_read_at` |
+
+Deliberately silent:
+
+- **Campaign fan-out.** Outbound campaign messages and *all* campaign receipts
+  skip the broadcast — a blast would be one `NOTIFY` per recipient, three
+  counting receipts, on every agent's socket. An **inbound** message keeps its
+  event even when campaign-linked: that is a customer talking.
+- **`last_customer_at` / `last_agent_at`.** They move with every message, which
+  already broadcasts its own event; announcing both would double every inbound.
+- **`Conversation.touch_window`.** An `update_all`, so no callbacks — right, not
+  an oversight. The 24h window is a send gate, not a list change.
+
+Hooks sit on the models, not the call sites, because every path that can put a
+message in front of an agent (webhook, mock, agent reply, auto-reply) already
+funnels through them, and a missed call site is an inbox that silently stops
+updating for exactly one path.
+
+Emission is wrapped in `ActiveRecord.after_all_transactions_commit`, so a client
+that refetches on an event finds the row the event names. Failures are reported
+and swallowed: a realtime hint is a convenience, and losing one must never fail
+the send that caused it or hand Meta a non-200 it will retry forever.
+
+Coverage: `spec/channels/inbox_channel_spec.rb` (stream selection, tenancy),
+`spec/services/inbox/broadcast_spec.rb` (targeting, payload size, failure
+isolation), `spec/services/inbox/broadcast_paths_spec.rb` (which write paths
+fire and which stay silent).
+
+## The client
+
+`apps/web/src/hooks/use-inbox-stream.ts`, on top of `@rails/actioncable` and
+`src/lib/cable.ts`. It reports two things: *something changed* and *is the
+socket up*. Both matter — the second is what slows the fallback poll.
+
+Action Cable's own reconnect is deliberately unused. It replays the URL the
+consumer was built with, and that URL holds a one-minute ticket, so every retry
+past the first minute would be rejected forever. Instead each attempt mints a
+fresh ticket and builds a fresh consumer, backing off 1s → 30s and resetting on
+a successful connect. Returning to a backgrounded tab retries immediately rather
+than waiting out a backoff the tab spent asleep accumulating.
+
+An event carries ids, so the handler refetches through the ordinary authorised
+endpoints — the socket never becomes a second, unguarded way to read data. A
+single inbound emits both `message.created` and `conversation.updated`, so the
+burst is coalesced into one refetch pass.
+
+**Polling stays.** It is the fallback, not a leftover: 5s list / 4s thread while
+the socket is down, 30s for both while it is up. Deleting the polls is a
+separate decision, once realtime has run in production for a while.
+
+`NEXT_PUBLIC_REALTIME=off` disables the socket entirely and leaves the fast
+polls — the kill switch if realtime misbehaves in front of a customer.
+
+The header shows a small **Realtime** marker while the socket is up, and nothing
+while it is down: "Live" already means a real Meta account in this product, and
+a fallback working as designed does not deserve an alarm.
+
 ## Connections and threads
 
 Channel callbacks run on Cable's own worker pool, not Puma's threads, and each
@@ -139,6 +233,26 @@ So no hop strips the `Upgrade`: the transport choice holds in production, not
 just in theory. Cloudflare proxies WebSockets by default and needed no extra
 configuration; the tunnel carries them unchanged.
 
+**Probing it yourself: pass `--http1.1`.** curl negotiates HTTP/2 with
+Cloudflare, where `Upgrade` is meaningless, so the origin sees a plain `GET` and
+answers `404` — a test artefact that looks exactly like a broken tunnel. Browsers
+open WebSockets over HTTP/1.1, so this never affects the product.
+
+```bash
+curl -isS --http1.1 -o /dev/null -D - \
+  -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
+  -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
+  -H 'Origin: https://<allowed-origin>' \
+  'https://api-sandesh.businessphonesystem.org/api/cable?ticket=<ticket>'
+```
+
+Verified end to end against local Puma, over a real socket: login → mint ticket
+→ `welcome` → `confirm_subscription` → `PATCH /v1/conversations/:id/status` →
+
+```json
+{"event":"conversation.updated","conversation_id":6,"contact_id":14,"phone_number_id":3,"at":"..."}
+```
+
 ## Testing
 
 `config/environments/test.rb` sets `disable_request_forgery_protection` because
@@ -146,3 +260,42 @@ connection specs synthesise a handshake with no `Origin` header. The allowlist
 is asserted against the production configuration instead of being exercised
 there — see `spec/channels/application_cable/connection_spec.rb` and
 `spec/requests/v1/cable_tickets_spec.rb`.
+
+Channel and broadcast coverage: `spec/channels/inbox_channel_spec.rb`,
+`spec/services/inbox/broadcast_spec.rb`,
+`spec/services/inbox/broadcast_paths_spec.rb`.
+
+## Operating it
+
+| Variable | Where | Effect |
+|---|---|---|
+| `CABLE_WORKER_POOL` | API (`deploy.yml`) | Cable's worker threads **and** half the Active Record pool. Raising it raises connections per app container |
+| `WEB_ORIGIN` + `CORS_EXTRA_ORIGINS` | API | The handshake allowlist. Not CORS — this is the only origin check a socket gets |
+| `NEXT_PUBLIC_REALTIME` | web, build time | `off` kills the socket and restores the fast polls. Inlined into the bundle, so it needs a web rebuild |
+
+**Turning realtime off is safe by construction.** The polls were never removed;
+the socket only slows them down. Set `NEXT_PUBLIC_REALTIME=off`, rebuild the web
+app, and the inbox is exactly what it was before this phase.
+
+Symptoms worth knowing:
+
+- **HTTP works, the socket is refused.** Almost always the origin allowlist —
+  `WEB_ORIGIN` and `CORS_EXTRA_ORIGINS` drifting from the origin actually
+  serving the app.
+- **Sockets connect, nothing ever arrives in production.** Check `cable.yml`
+  resolved to `postgresql`. On `async` the broadcast happens in the job
+  container and dies there; nothing errors, the inbox just never updates.
+- **`ConnectionTimeoutError` on subscribe.** The pool was sized to
+  `RAILS_MAX_THREADS` alone somewhere.
+- **The socket connects and drops on a loop.** A user was disabled or a
+  workspace suspended: the 5-minute kill-switch timer closes with
+  `reconnect: false`, and the client's own retry mints a ticket that is refused.
+  Working as designed.
+
+### Still to do
+
+- Delete the polls. Deliberately not part of this phase — realtime runs
+  alongside them first, and the fallback is what makes that safe.
+- No metric counts open sockets or broadcast failures yet; failures are reported
+  through `Rails.error` and nothing aggregates them. Phase 7's observability
+  work is where that belongs.

@@ -24,6 +24,18 @@ class Conversation < ApplicationRecord
   # opened on a non-default line.
   before_validation :assign_single_number_defaults, on: :create
 
+  # Realtime (docs/REALTIME.md). Only the columns that change what another
+  # agent's list or header shows. Deliberately NOT last_customer_at /
+  # last_agent_at: those move with every message, which already broadcasts its
+  # own event, and announcing both would double every inbound.
+  #
+  # Conversation.touch_window is an update_all and fires no callbacks — right,
+  # not an oversight: the 24h window is a send gate, not a list change.
+  BROADCAST_ATTRIBUTES = %w[assigned_user_id status snooze_until agent_read_at].freeze
+
+  after_create_commit :broadcast_created
+  after_update_commit :broadcast_updated, if: -> { saved_changes.keys.intersect?(BROADCAST_ATTRIBUTES) }
+
   scope :assigned_to, ->(user_id) { where(assigned_user_id: user_id) }
   scope :unassigned, -> { where(assigned_user_id: nil) }
   # Sort: newest activity first (last inbound, else last outbound, else created).
@@ -71,6 +83,18 @@ class Conversation < ApplicationRecord
   end
 
   private
+
+  def broadcast_created
+    Inbox::Broadcast.conversation_updated(self)
+  end
+
+  # Reassignment is the one change whose event has to reach a stream the thread
+  # no longer belongs to: on a private inbox the new streams exclude the member
+  # who just lost it, and their list would keep a row they can no longer open.
+  def broadcast_updated
+    previous_assignee = saved_change_to_assigned_user_id&.first
+    Inbox::Broadcast.conversation_updated(self, also_notify: previous_assignee)
+  end
 
   def assign_single_number_defaults
     self.phone_number ||= workspace&.default_phone_number

@@ -46,6 +46,13 @@ class Message < ApplicationRecord
   # thread until the customer engages — the inbox is for active conversations.
   after_create :touch_conversation
 
+  # Realtime (docs/REALTIME.md). On the model rather than at the call sites
+  # because every path that can put a message in front of an agent — webhook,
+  # mock, agent reply, auto-reply — already funnels through here, and a missed
+  # call site would be an inbox that silently stops updating for one of them.
+  after_create_commit :broadcast_created
+  after_update_commit :broadcast_status_change, if: :saved_change_to_status?
+
   # The one place a message is serialised for the inbox. Reactions ride along so
   # the thread renders in a single round trip.
   def inbox_json
@@ -82,6 +89,32 @@ class Message < ApplicationRecord
 
   def assign_default_phone_number
     self.phone_number ||= workspace&.default_phone_number
+  end
+
+  def inbox_conversation
+    workspace.conversations.find_by(contact_id:, phone_number_id:)
+  end
+
+  # A campaign blast is not inbox activity: it spawns no thread until the
+  # customer engages (touch_conversation), and announcing every one of tens of
+  # thousands of sends would be a NOTIFY per recipient. Campaign progress has
+  # its own screen. An INBOUND message keeps its broadcast even when it is
+  # linked to a campaign — that is a customer talking, and it is exactly what
+  # the inbox exists for.
+  def broadcast_created
+    return if campaign_id.present? && direction == "outbound"
+
+    convo = inbox_conversation or return
+    Inbox::Broadcast.message_created(self, convo)
+  end
+
+  # Receipts are the high-volume path: one campaign is three receipts per
+  # recipient. Only conversation messages announce their status.
+  def broadcast_status_change
+    return if campaign_id.present?
+
+    convo = inbox_conversation or return
+    Inbox::Broadcast.message_status(self, convo)
   end
 
   def phone_number_belongs_to_workspace

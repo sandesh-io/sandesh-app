@@ -70,6 +70,14 @@ thing that can reach port 80, and its `X-Forwarded-For` carries the only copy
 of the caller's real IP. Without it every caller shares one bucket in the
 per-IP login/signup throttles.
 
+**WebSockets ride the same path.** The inbox holds a socket at
+`wss://api-sandesh.businessphonesystem.org/api/cable`; Cloudflare proxies the
+upgrade by default and the tunnel carries it unchanged, verified end to end
+(see [`REALTIME.md`](REALTIME.md)). Two consequences for this box: the origin
+allowlist is Action Cable's own, since **the browser applies no CORS to a
+handshake**, and the app container's Active Record pool must cover Cable's
+worker threads on top of Puma's (sizing notes below).
+
 **The Meta callback URLs carry both the subdomain and the `/api` prefix:**
 
 - Webhook: `https://api-sandesh.businessphonesystem.org/api/webhooks/whatsapp`
@@ -301,8 +309,11 @@ aws ssm start-session --target i-070a7ff6badf75f04 --region ap-south-1 --profile
 
 2 GiB is the binding constraint, so the process counts are deliberate:
 
-- `RAILS_MAX_THREADS: 3` on web — Puma threads and the Active Record pool are
-  the same number (Rails 8.1 spells the pool key `max_connections`).
+- `RAILS_MAX_THREADS: 3` on web — Puma threads. The Active Record pool is
+  `RAILS_MAX_THREADS + CABLE_WORKER_POOL` (Rails 8.1 spells the pool key
+  `max_connections`), so 3 + 4 = 7 per app container: Action Cable's channel
+  callbacks run on their own threads and each checks out a connection. See
+  [`REALTIME.md`](REALTIME.md).
 - `RAILS_MAX_THREADS: 6` on the job role — GoodJob needs headroom above
   `GOOD_JOB_MAX_THREADS` for its notifier, poller and cron listener.
 - `GOOD_JOB_MAX_THREADS: 2` — sends are HTTP-bound, so a low count still
