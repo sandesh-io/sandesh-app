@@ -7,6 +7,48 @@ import { Badge, Button, Card, EmptyState, ErrorRetry, PageHeader, PageSkeleton, 
 import { AdminOnboardingChart } from "@/components/admin-onboarding-chart";
 import { ModeBadge, fmtDate } from "./workspaces/page";
 
+// Meta's rolling onboarding cap. Read it as a budget, not a statistic: at zero
+// remaining, every customer who starts Embedded Signup is refused before the
+// flow opens, and the only fix is asking Meta to raise the limit.
+function CapacityBar({ capacity }: { capacity: AdminDashboard["onboarding_capacity"] }) {
+  const { used, limit, remaining, window_days, at_cap, frees_at } = capacity;
+  const pct = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0;
+  const low = !at_cap && remaining <= 2;
+
+  return (
+    <div className="mb-6 border-b border-line pb-6">
+      <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1">
+        <span className="readout text-ink-secondary">Meta connection slots · rolling {window_days} days</span>
+        {at_cap ? (
+          <Badge variant="danger">At cap</Badge>
+        ) : low ? (
+          <Badge variant="warning">{remaining} left</Badge>
+        ) : (
+          <Badge variant="default">{remaining} left</Badge>
+        )}
+        <span className="tabular ml-auto text-sm text-ink-secondary">
+          {used} / {limit} used
+        </span>
+      </div>
+      <div className="h-1.5 w-full overflow-hidden rounded-full bg-subtle">
+        <div
+          className={`h-full ${at_cap ? "bg-danger" : low ? "bg-warning" : "bg-accent"}`}
+          style={{ width: `${pct}%` }}
+        />
+      </div>
+      <p className="mt-2 text-sm text-ink-muted">
+        {at_cap
+          ? frees_at
+            ? `New connections are refused until ${fmtDate(frees_at)}, when the oldest slot leaves the window.`
+            : "New connections are refused until a slot leaves the window."
+          : frees_at
+            ? `Oldest slot reopens ${fmtDate(frees_at)}. Reconnections never consume a slot.`
+            : "No connections in the current window."}
+      </p>
+    </div>
+  );
+}
+
 export default function AdminDashboardPage() {
   const [data, setData] = useState<AdminDashboard | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -63,6 +105,7 @@ export default function AdminDashboardPage() {
                 </Link>
               )}
             </div>
+            <CapacityBar capacity={data.onboarding_capacity} />
             <AdminOnboardingChart data={data.onboarding} />
           </Card>
 
