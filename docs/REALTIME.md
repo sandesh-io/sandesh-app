@@ -260,3 +260,42 @@ connection specs synthesise a handshake with no `Origin` header. The allowlist
 is asserted against the production configuration instead of being exercised
 there — see `spec/channels/application_cable/connection_spec.rb` and
 `spec/requests/v1/cable_tickets_spec.rb`.
+
+Channel and broadcast coverage: `spec/channels/inbox_channel_spec.rb`,
+`spec/services/inbox/broadcast_spec.rb`,
+`spec/services/inbox/broadcast_paths_spec.rb`.
+
+## Operating it
+
+| Variable | Where | Effect |
+|---|---|---|
+| `CABLE_WORKER_POOL` | API (`deploy.yml`) | Cable's worker threads **and** half the Active Record pool. Raising it raises connections per app container |
+| `WEB_ORIGIN` + `CORS_EXTRA_ORIGINS` | API | The handshake allowlist. Not CORS — this is the only origin check a socket gets |
+| `NEXT_PUBLIC_REALTIME` | web, build time | `off` kills the socket and restores the fast polls. Inlined into the bundle, so it needs a web rebuild |
+
+**Turning realtime off is safe by construction.** The polls were never removed;
+the socket only slows them down. Set `NEXT_PUBLIC_REALTIME=off`, rebuild the web
+app, and the inbox is exactly what it was before this phase.
+
+Symptoms worth knowing:
+
+- **HTTP works, the socket is refused.** Almost always the origin allowlist —
+  `WEB_ORIGIN` and `CORS_EXTRA_ORIGINS` drifting from the origin actually
+  serving the app.
+- **Sockets connect, nothing ever arrives in production.** Check `cable.yml`
+  resolved to `postgresql`. On `async` the broadcast happens in the job
+  container and dies there; nothing errors, the inbox just never updates.
+- **`ConnectionTimeoutError` on subscribe.** The pool was sized to
+  `RAILS_MAX_THREADS` alone somewhere.
+- **The socket connects and drops on a loop.** A user was disabled or a
+  workspace suspended: the 5-minute kill-switch timer closes with
+  `reconnect: false`, and the client's own retry mints a ticket that is refused.
+  Working as designed.
+
+### Still to do
+
+- Delete the polls. Deliberately not part of this phase — realtime runs
+  alongside them first, and the fallback is what makes that safe.
+- No metric counts open sockets or broadcast failures yet; failures are reported
+  through `Rails.error` and nothing aggregates them. Phase 7's observability
+  work is where that belongs.
