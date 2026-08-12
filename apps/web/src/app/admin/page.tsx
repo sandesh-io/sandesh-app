@@ -49,6 +49,53 @@ function CapacityBar({ capacity }: { capacity: AdminDashboard["onboarding_capaci
   );
 }
 
+// The first operational question in production is "which tenant is broken".
+// Absence of this card is the answer when nothing is.
+function UnhealthyAccounts({ reports }: { reports: AdminDashboard["unhealthy_wabas"] }) {
+  if (reports.length === 0) return null;
+
+  return (
+    <Card className="mt-8">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="text-lg text-ink">Accounts needing attention</h2>
+          <p className="text-sm text-ink-secondary">
+            Sends, webhook lag and connection state over the last {reports[0].window_hours} hours.
+          </p>
+        </div>
+        <Badge variant="danger">{reports.length}</Badge>
+      </div>
+      <ul className="divide-y divide-line">
+        {reports.map((r) => (
+          <li key={r.waba_id} className="py-3 first:pt-0 last:pb-0">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <Link
+                href={`/admin/workspaces/${r.workspace.id}`}
+                className="font-semibold text-ink hover:text-accent-strong hover:underline"
+              >
+                {r.workspace.name}
+              </Link>
+              <span className="readout text-ink-muted">WABA {r.meta_waba_id}</span>
+              <span className="tabular ml-auto text-sm text-ink-secondary">
+                {r.sends.total} sent · {r.sends.failed} failed
+                {r.webhooks.lag_p95 !== null && ` · ${r.webhooks.lag_p95}s p95 lag`}
+              </span>
+            </div>
+            <ul className="mt-1.5 space-y-1">
+              {r.warnings.map((w) => (
+                <li key={w} className="flex gap-2 text-sm text-danger">
+                  <span aria-hidden className="mt-1.5 size-1 shrink-0 rounded-full bg-danger" />
+                  {w}
+                </li>
+              ))}
+            </ul>
+          </li>
+        ))}
+      </ul>
+    </Card>
+  );
+}
+
 export default function AdminDashboardPage() {
   const [data, setData] = useState<AdminDashboard | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -92,6 +139,8 @@ export default function AdminDashboardPage() {
             <StatCard label="Contacts" value={s.contacts.toLocaleString()} hint="across all tenants" />
             <StatCard label="Campaigns" value={s.campaigns.toLocaleString()} hint={`${s.messages.toLocaleString()} messages`} />
           </StatStrip>
+
+          <UnhealthyAccounts reports={data.unhealthy_wabas} />
 
           <Card className="mt-8">
             <div className="mb-4 flex flex-wrap items-center justify-between gap-2">

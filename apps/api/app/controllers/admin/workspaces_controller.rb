@@ -109,6 +109,10 @@ module Admin
           business_phone_number: w.business_phone_number,
           token_verified_at: w.token_verified_at
         },
+        # One report per WABA, not per workspace: sends, webhook lag and
+        # connection state are all scoped to the account Meta issued, and a
+        # workspace holding two of them can have one healthy and one dead.
+        health: w.wabas.map { |waba| Observability::WabaHealth.for(waba) },
         users: w.users.order(:created_at).as_json(only: %i[id name email role]),
         volume: {
           contacts: w.contacts.count,

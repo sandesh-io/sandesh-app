@@ -66,6 +66,21 @@ RSpec.describe "Admin::Dashboard" do
       expect(Time.zone.parse(capacity["frees_at"])).to be_within(1.second).of(2.days.ago + 7.days)
     end
 
+    # "Which tenant is broken" is the first question in production. A list that
+    # includes healthy tenants is a list nobody reads, so healthy accounts are
+    # absent rather than green.
+    it "lists only the accounts with something wrong" do
+      healthy = create(:waba, connection_status: "connected")
+      broken = create(:waba, connection_status: "connection_lost")
+
+      get "/admin/dashboard", headers: headers
+      reports = response.parsed_body["unhealthy_wabas"]
+
+      expect(reports.map { |r| r["waba_id"] }).to eq([ broken.id ])
+      expect(reports.map { |r| r["waba_id"] }).not_to include(healthy.id)
+      expect(reports.sole["warnings"].first).to match(/Not connected/)
+    end
+
     it "lists the newest workspaces with volume counts" do
       older = create(:workspace, name: "Older Shop", created_at: 2.days.ago)
       create(:workspace, name: "Newer Shop")

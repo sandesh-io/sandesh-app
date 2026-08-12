@@ -57,6 +57,21 @@ RSpec.describe "Admin::Workspaces" do
       expect(body["live"]).to be true
     end
 
+    # One report per WABA, not per workspace: a workspace holding two accounts
+    # can have one healthy and one dead, and a single verdict would hide it.
+    it "returns one health report per WhatsApp Business Account" do
+      workspace = create(:workspace)
+      good = create(:waba, workspace:, connection_status: "connected")
+      bad = create(:waba, workspace:, primary: false, connection_status: "connection_lost")
+
+      get "/admin/workspaces/#{workspace.id}", headers: headers
+      health = response.parsed_body["health"]
+
+      expect(health.map { |h| h["waba_id"] }).to contain_exactly(good.id, bad.id)
+      expect(health.find { |h| h["waba_id"] == good.id }["healthy"]).to be(true)
+      expect(health.find { |h| h["waba_id"] == bad.id }["healthy"]).to be(false)
+    end
+
     it "404s an unknown workspace" do
       get "/admin/workspaces/999999", headers: headers
       expect(response).to have_http_status(:not_found)
