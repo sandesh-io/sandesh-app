@@ -3,11 +3,6 @@
 class CampaignSendJob < ApplicationJob
   include GoodJob::ActiveJobExtensions::Concurrency
 
-  # A transient send failure (Meta rate limit, network): retried with backoff.
-  # Terminal Meta errors (frequency cap, missing template…) never raise this —
-  # retrying them just burns attempts against a verdict that won't change.
-  class RetryableSendError < StandardError; end
-
   MAX_SEND_ATTEMPTS = 3
 
   # How many of this campaign queue's threads one WABA may hold at once. Meta
@@ -17,7 +12,6 @@ class CampaignSendJob < ApplicationJob
 
   queue_as :campaigns
   retry_on StandardError, wait: :polynomially_longer, attempts: 3
-  retry_on RetryableSendError, wait: :polynomially_longer, attempts: MAX_SEND_ATTEMPTS + 1
 
   # perform_limit, deliberately never enqueue_limit: enqueue_limit DISCARDS the
   # surplus job, and a discarded campaign send is a message the customer paid
@@ -101,8 +95,13 @@ class CampaignSendJob < ApplicationJob
     # No message recorded yet for this contact (idempotency guard above), so a
     # retry re-attempts the send cleanly. Out of attempts → fall through and
     # record the failure so the campaign can still finalize.
+    #
+    # Rescheduled explicitly rather than by raising into retry_on, because the
+    # right delay depends on WHICH limit Meta reported — a per-recipient
+    # throttle needs minutes where a throughput limit needs seconds — and a
+    # retry_on wait: proc only ever sees the attempt number.
     if !result.ok? && result.retryable? && executions <= MAX_SEND_ATTEMPTS
-      raise RetryableSendError, result.error
+      return retry_job(wait: Whatsapp::Error.retry_delay(result.error_code, executions))
     end
 
     flag_template_out_of_sync(template, result)

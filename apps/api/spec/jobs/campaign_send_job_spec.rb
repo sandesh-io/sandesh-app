@@ -101,8 +101,21 @@ RSpec.describe CampaignSendJob do
 
       expect {
         described_class.perform_now(campaign.id, contact.id)
-      }.to have_enqueued_job(described_class).with(campaign.id, contact.id) # retry_on re-enqueues
+      }.to have_enqueued_job(described_class).with(campaign.id, contact.id) # rescheduled, not failed
       expect(campaign.messages.count).to eq(0) # idempotency guard lets the retry re-send
+    end
+
+    # Meta throttles the sender/recipient PAIR on 131056, so returning in a few
+    # seconds is the behaviour being throttled. The delay has to come from the
+    # code, which is why the reschedule is explicit rather than a retry_on
+    # wait: proc — that proc only ever sees the attempt number.
+    it "waits far longer on a per-recipient throttle than on a throughput limit" do
+      stub_request(:post, endpoint)
+        .to_return(status: 429, body: { error: { code: 131_056, message: "pair rate limit" } }.to_json)
+
+      expect { described_class.perform_now(campaign.id, contact.id) }
+        .to have_enqueued_job(described_class)
+        .at(a_value >= Whatsapp::Error::SLOW_RETRY[131_056].from_now)
     end
 
     it "records the failure once retry attempts are exhausted" do
