@@ -1,9 +1,8 @@
 # Realtime (Action Cable)
 
 The inbox needs inbound WhatsApp messages and status receipts to appear without
-a refresh. This documents the transport those updates ride on. This page covers
-the **foundation only** — connection, authentication and pubsub. Channels and
-the broadcast call sites land on top of it.
+a refresh. This documents the transport those updates ride on, the single
+channel that carries them, and the events it emits.
 
 ## Shape
 
@@ -89,6 +88,72 @@ the payload straight into the statement, so an oversized broadcast raises rather
 than truncates. Broadcast events stay thin: ids and the few fields the UI needs,
 never a serialized conversation.
 
+## Channel, streams and events
+
+One channel: `InboxChannel`. It takes no parameters — the streams come from
+`current_user` on the connection, so there is nothing a browser can send to
+point itself at another workspace. Stream names are built in one place,
+`Inbox::Broadcast`.
+
+| Stream | Who subscribes | Carries |
+|---|---|---|
+| `inbox:workspace:<id>` | everyone in the workspace | every event, while the inbox is **shared** |
+| `inbox:workspace:<id>:owners` | owners only | every event, while the inbox is **private** |
+| `inbox:user:<id>` | that user | threads assigned to them on a **private** inbox |
+
+A subscriber takes a **superset** of what it may receive, and the broadcaster
+picks the targets per event against the workspace's visibility *at that moment*.
+The other way round — deciding at subscribe — leaves a socket that opened under
+a shared inbox still receiving everything after the owner switches to private.
+`Inbox::Broadcast.targets` is a mirror of
+`ApplicationController#visible_conversations`; the two must not drift.
+
+Reassignment is the one event that has to reach a stream the thread no longer
+belongs to, so `conversation_updated(also_notify:)` adds the previous assignee's
+user stream. Without it their list keeps a row they can no longer open.
+
+### Events
+
+Every event is a **notification that something changed, never the thing that
+changed**: ids only, and the client refetches through the ordinary authorised
+endpoints. That is what keeps payloads clear of the 8000-byte `NOTIFY` ceiling,
+and what keeps visibility decided in one place rather than re-derived inside the
+broadcaster.
+
+Common fields: `event`, `conversation_id`, `contact_id`, `phone_number_id`, `at`.
+
+| Event | Extra fields | Fired by |
+|---|---|---|
+| `message.created` | `message_id`, `direction` | `Message` `after_create_commit` |
+| `message.status` | `message_id`, `status` | `Message` `after_update_commit`, on a status change |
+| `conversation.updated` | — | `Conversation` create, and updates to `assigned_user_id` / `status` / `snooze_until` / `agent_read_at` |
+
+Deliberately silent:
+
+- **Campaign fan-out.** Outbound campaign messages and *all* campaign receipts
+  skip the broadcast — a blast would be one `NOTIFY` per recipient, three
+  counting receipts, on every agent's socket. An **inbound** message keeps its
+  event even when campaign-linked: that is a customer talking.
+- **`last_customer_at` / `last_agent_at`.** They move with every message, which
+  already broadcasts its own event; announcing both would double every inbound.
+- **`Conversation.touch_window`.** An `update_all`, so no callbacks — right, not
+  an oversight. The 24h window is a send gate, not a list change.
+
+Hooks sit on the models, not the call sites, because every path that can put a
+message in front of an agent (webhook, mock, agent reply, auto-reply) already
+funnels through them, and a missed call site is an inbox that silently stops
+updating for exactly one path.
+
+Emission is wrapped in `ActiveRecord.after_all_transactions_commit`, so a client
+that refetches on an event finds the row the event names. Failures are reported
+and swallowed: a realtime hint is a convenience, and losing one must never fail
+the send that caused it or hand Meta a non-200 it will retry forever.
+
+Coverage: `spec/channels/inbox_channel_spec.rb` (stream selection, tenancy),
+`spec/services/inbox/broadcast_spec.rb` (targeting, payload size, failure
+isolation), `spec/services/inbox/broadcast_paths_spec.rb` (which write paths
+fire and which stay silent).
+
 ## Connections and threads
 
 Channel callbacks run on Cable's own worker pool, not Puma's threads, and each
@@ -138,6 +203,19 @@ Thruster, against `wss://api-sandesh.businessphonesystem.org/api/cable`:
 So no hop strips the `Upgrade`: the transport choice holds in production, not
 just in theory. Cloudflare proxies WebSockets by default and needed no extra
 configuration; the tunnel carries them unchanged.
+
+**Probing it yourself: pass `--http1.1`.** curl negotiates HTTP/2 with
+Cloudflare, where `Upgrade` is meaningless, so the origin sees a plain `GET` and
+answers `404` — a test artefact that looks exactly like a broken tunnel. Browsers
+open WebSockets over HTTP/1.1, so this never affects the product.
+
+```bash
+curl -isS --http1.1 -o /dev/null -D - \
+  -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
+  -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
+  -H 'Origin: https://<allowed-origin>' \
+  'https://api-sandesh.businessphonesystem.org/api/cable?ticket=<ticket>'
+```
 
 ## Testing
 
