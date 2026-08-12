@@ -37,6 +37,11 @@ module Meta
     def call
       return failure("WhatsApp sign-up isn't configured on this server yet.") unless Graph.configured?
       return failure("Meta didn't return a WhatsApp Business Account — start the connection again.") if @waba_id.nil?
+      # Before the token exchange, and before the workspace is moved to
+      # "connecting": at the cap Meta will reject this connection anyway, and
+      # refusing here is the difference between one honest sentence and an
+      # opaque Graph error at the end of a flow the customer already completed.
+      capacity = Onboarding::Capacity.refusal(@workspace) and return failure(capacity)
       conflict = claim_conflict and return failure(conflict)
 
       @workspace.update!(connection_status: "connecting", connection_error: nil)

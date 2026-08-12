@@ -178,6 +178,17 @@ export interface AdminDashboard {
     pending_templates: number;
   };
   onboarding: AdminOnboardingPoint[];
+  // Meta's rolling cap on NEW customer connections through our one app. Shared
+  // by every tenant, so only the operator can see it whole — or act on it by
+  // asking Meta to raise it.
+  onboarding_capacity: {
+    used: number;
+    limit: number;
+    remaining: number;
+    window_days: number;
+    at_cap: boolean;
+    frees_at: string | null;
+  };
   recent_workspaces: {
     id: number;
     name: string;

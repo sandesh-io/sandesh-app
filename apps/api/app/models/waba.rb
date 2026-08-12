@@ -14,6 +14,7 @@ class Waba < ApplicationRecord
   # the DB CHECK on both tables mirrors it.
   CONNECTION_STATUSES = Workspace::CONNECTION_STATUSES
   TOKEN_SOURCES = Workspace::TOKEN_SOURCES
+  SIMULATED_PREFIX = "mock-".freeze
 
   belongs_to :workspace
   belongs_to :meta_business, optional: true
@@ -37,6 +38,12 @@ class Waba < ApplicationRecord
   validates :token_source, inclusion: { in: TOKEN_SOURCES }
 
   scope :primary, -> { where(primary: true) }
+  # Fabricated ids carry a prefix no Meta id ever uses (see #simulated?). Split
+  # here rather than at each call site so the prefix stays one fact: a demo
+  # connection must not count against Meta's onboarding cap or appear in
+  # platform health, because Meta has never heard of it.
+  scope :simulated, -> { where("waba_id LIKE ?", "#{SIMULATED_PREFIX}%") }
+  scope :real, -> { where.not("waba_id LIKE ?", "#{SIMULATED_PREFIX}%") }
 
   # Meta's daily-conversation tiers, rendered the way the customer counts them:
   # unique recipients they may start a conversation with in a rolling 24 hours.
@@ -87,7 +94,7 @@ class Waba < ApplicationRecord
   def messaging_tier_label = TIER_LABELS[messaging_tier.to_s]
 
   # Fabricated by Meta::MockEmbeddedSignup — no Meta id ever carries this prefix.
-  def simulated? = waba_id.to_s.start_with?("mock-")
+  def simulated? = waba_id.to_s.start_with?(SIMULATED_PREFIX)
 
   # Records a connection against this WABA, creating the row on first connect.
   # Returns nil when the WABA id belongs to another workspace: Meta's own
