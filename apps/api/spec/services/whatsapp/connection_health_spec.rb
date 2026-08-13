@@ -151,14 +151,42 @@ RSpec.describe Whatsapp::ConnectionHealth do
   end
 
   describe "workspaces with nothing to probe" do
-    it "skips a simulated connection without opening a socket" do
+    it "skips a workspace with no credentials anywhere without opening a socket" do
       mock_workspace = create(:workspace)
 
       result = described_class.call(mock_workspace)
 
       expect(result.ok?).to be(true)
       expect(result.checks).to be_empty
+      expect(result.error).to eq(described_class::NOT_CONFIGURED)
+    end
+
+    it "skips a workspace pinned to demo mode" do
+      demo = create(:workspace, :live, force_mock: true)
+      create(:waba, workspace: demo, waba_id: "9001", access_token: "secret")
+
+      result = described_class.call(demo)
+
       expect(result.error).to eq(described_class::NOT_LIVE)
+      expect(result.checks).to be_empty
+    end
+
+    # Regression: gated on Workspace#live?, this workspace was skipped whole —
+    # live? resolves the PRIMARY WABA's credentials, and the one account with a
+    # usable token was the one the probe existed to check.
+    it "still probes a second WABA when the primary WABA's token is gone" do
+      workspace.update!(access_token: nil)
+      create(:waba, workspace:, waba_id: "9001", access_token: nil)
+      create(:waba, workspace:, waba_id: "9002", access_token: "second-secret", primary: false)
+      stub_request(:get, debug_endpoint).with(query: hash_including(input_token: "second-secret"))
+        .to_return(status: 200, body: { data: { is_valid: true } }.to_json)
+      stub_request(:get, "https://graph.facebook.com/v25.0/9002?fields=id")
+        .to_return(status: 200, body: { id: "9002" }.to_json)
+
+      result = described_class.call(workspace.reload)
+
+      expect(workspace.live?).to be(false) # the workspace-level answer, still "mock"
+      expect(result.checks.map { |c| [ c.waba_id, c.status ] }).to eq([ [ "9002", "healthy" ] ])
     end
 
     # The fabricated token resolves through Whatsapp::Credentials, so a service

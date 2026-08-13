@@ -182,10 +182,16 @@ module Whatsapp
     #
     # Never raises: a bookkeeping failure must not turn a reportable send error
     # into a crashed job that Meta's own retries then duplicate.
+    #
+    # Recorded against the account that actually lost the token — this line's
+    # WABA, which Connections::Status maps to the row that owns its status. Asked
+    # of the workspace, a second WABA's outage was recorded on the wrong row AND
+    # swallowed entirely whenever the primary was already lost.
     def flag_connection_lost(reason)
-      return if @workspace.connection_status == "connection_lost"
+      waba = @phone_number.waba
+      return if Connections::Status.lost?(@workspace, waba:)
 
-      @workspace.connection_lost!(reason)
+      Connections::Status.lost!(@workspace, reason, waba:)
       Notification.broadcast(workspace: @workspace, kind: "system",
                              title: "WhatsApp connection lost",
                              body: "#{reason} Messages won't send until you reconnect.",

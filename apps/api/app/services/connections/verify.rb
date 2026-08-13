@@ -44,6 +44,11 @@ module Connections
         return failure(res.error)
       end
 
+      # Workspace-level on purpose, and the one caller Connections::Status has
+      # nothing to route: this reads the phone number id Whatsapp::Credentials
+      # resolves, which is the primary WABA's or the legacy columns'. It never
+      # speaks for a second WABA — the scheduled Whatsapp::ConnectionHealth probe
+      # is what covers those, one target per account.
       @workspace.connection_lost!(res.error)
       failure(res.error, token_expired: true)
     end

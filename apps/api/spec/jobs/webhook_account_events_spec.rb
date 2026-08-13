@@ -48,6 +48,50 @@ RSpec.describe WebhookProcessJob, "account-level events" do
       expect(ws.connection_error).to be_nil
     end
 
+    # entry.id names the account the event is about. Written straight to the
+    # workspace, one WABA being disabled at Meta declared the whole tenant
+    # disconnected — and the reconnect left that WABA's own row reading "lost".
+    describe "an event about a second WABA" do
+      let!(:primary) { create(:waba, workspace:, waba_id: "WABA-1", connection_status: "connected") }
+      let!(:second) do
+        create(:waba, workspace:, waba_id: "WABA-2", primary: false, connection_status: "connected")
+      end
+
+      it "flags only that account" do
+        run(account_payload(field: "account_update", waba_id: "WABA-2",
+                            value: { "event" => "DISABLED_UPDATE",
+                                     "ban_info" => { "waba_ban_state" => "DISABLE" } }))
+
+        expect(second.reload.connection_status).to eq("connection_lost")
+        expect(second.connection_error).to include("DISABLE")
+        expect(primary.reload.connection_status).to eq("connected")
+        expect(workspace.reload.connection_state).to eq("connected")
+      end
+
+      it "clears only that account's alarm on its reconnect" do
+        second.connection_lost!("disabled")
+        workspace.connection_lost!("primary died separately")
+
+        run(account_payload(field: "account_update", waba_id: "WABA-2",
+                            value: { "event" => "ACCOUNT_RECONNECTED" }))
+
+        expect(second.reload.connection_status).to eq("connected")
+        expect(workspace.reload.connection_state).to eq("connection_lost")
+      end
+
+      # The primary WABA and the legacy columns are one connection, and the
+      # reconnect has to move both — leaving the row at "lost" made the dashboard
+      # contradict the columns the moment the asset graph started driving it.
+      it "lifts the primary WABA's row with the workspace's" do
+        workspace.connection_lost!("gone")
+
+        run(account_payload(field: "account_update", value: { "event" => "PARTNER_ADDED" }))
+
+        expect(workspace.reload.connection_state).to eq("connected")
+        expect(primary.reload.connection_status).to eq("connected")
+      end
+    end
+
     it "notifies but stays connected on a policy violation — messages still send" do
       run(account_payload(field: "account_update",
                           value: { "event" => "ACCOUNT_VIOLATION", "violation_info" => { "violation_type" => "BUSINESS_POLICY" } }))

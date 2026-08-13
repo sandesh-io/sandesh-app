@@ -213,6 +213,42 @@ RSpec.describe Whatsapp::Client do
     end
   end
 
+  # The token is WABA-scoped, so a 190 says THIS account's token is finished —
+  # not the tenant's. Recorded on the workspace, a second WABA's outage landed on
+  # the wrong row and was swallowed whenever the primary was already lost.
+  describe "a token Meta rejects on a second WABA's line" do
+    let(:workspace) { create(:workspace, :live, phone_number_id: "555001", access_token: "ws-secret") }
+    let!(:primary) { create(:waba, workspace:, connection_status: "connected") }
+    let(:second) { create(:waba, workspace:, primary: false, access_token: "second-secret", connection_status: "connected") }
+    let(:line) { create(:phone_number, workspace:, waba: second, meta_phone_number_id: "555888") }
+    let(:contact) { create(:contact, workspace:) }
+    let!(:owner) { create(:user, workspace:, role: "owner") }
+
+    before do
+      stub_request(:post, "https://graph.facebook.com/v25.0/555888/messages")
+        .to_return(status: 401, body: {
+          error: { code: 190, message: "Error validating access token: Session has expired" }
+        }.to_json)
+    end
+
+    it "flags that WABA and leaves the rest of the tenant connected" do
+      described_class.for(line).send_text(contact:, body: "hi")
+
+      expect(second.reload.connection_status).to eq("connection_lost")
+      expect(primary.reload.connection_status).to eq("connected")
+      expect(workspace.reload.connection_state).to eq("connected")
+    end
+
+    it "still records the loss when the workspace was already flagged lost" do
+      workspace.connection_lost!("the primary token died earlier")
+
+      described_class.for(line).send_text(contact:, body: "hi")
+
+      expect(second.reload.connection_status).to eq("connection_lost")
+      expect(owner.notifications.where(title: "WhatsApp connection lost").count).to eq(1)
+    end
+  end
+
   it "mock workspaces never touch the network" do
     workspace = create(:workspace)
     contact = create(:contact, workspace:)
