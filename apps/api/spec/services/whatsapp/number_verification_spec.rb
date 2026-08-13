@@ -127,6 +127,47 @@ RSpec.describe Whatsapp::NumberVerification do
     end
   end
 
+  # The worst way for this gate to be wrong: MOCK_CODE accepted on a real number.
+  # Asked of the workspace, a line on a second WABA started taking a code Meta
+  # never sent the moment the primary token went away, then marked the customer's
+  # number VERIFIED and registered without a single call (roadmap 9i).
+  describe "a real line on a second WABA, in a workspace with no primary credentials" do
+    let!(:primary) { create(:waba, workspace:, waba_id: "9001", access_token: "primary-token") }
+    let(:second) { create(:waba, workspace:, waba_id: "9002", access_token: "second-token", primary: false) }
+
+    before do
+      line.update!(waba: second, verification_requested_at: 2.minutes.ago, verification_code_method: "SMS")
+      primary.update!(access_token: nil)
+      workspace.update!(access_token: nil)
+    end
+
+    it "asks Meta on the line's own token instead of accepting the mock code" do
+      verify = stub_request(:post, verify_endpoint)
+        .with(headers: { "Authorization" => "Bearer second-token" },
+              body: { code: described_class::MOCK_CODE }.to_json)
+        .to_return(status: 400, body: { error: { message: "Invalid verification code." } }.to_json)
+
+      result = described_class.verify_code(line, code: described_class::MOCK_CODE)
+
+      expect(workspace.reload.live?).to be(false) # the workspace answer, still "mock"
+      expect(verify).to have_been_requested.once
+      expect(result).to have_attributes(ok?: false, simulated: false, error: "Invalid verification code.")
+      expect(line.reload.code_verification_status).to be_nil
+      expect(line.registered_at).to be_nil
+    end
+
+    it "requests the code from Meta rather than stamping the row and stopping" do
+      request = stub_request(:post, request_endpoint)
+        .with(headers: { "Authorization" => "Bearer second-token" })
+        .to_return(status: 200, body: { success: true }.to_json)
+
+      result = described_class.request_code(line, code_method: "SMS")
+
+      expect(request).to have_been_requested.once
+      expect(result).to have_attributes(ok?: true, simulated: false)
+    end
+  end
+
   # Same two steps, same ordering, no network — the posture Whatsapp::MockClient
   # sets. A demo workspace must exercise the real code path, including the
   # wrong-code branch.

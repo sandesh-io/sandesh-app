@@ -138,6 +138,27 @@ RSpec.describe Whatsapp::BusinessProfile do
     expect(primary).to be_persisted
   end
 
+  # The profile's front door is the NUMBER, and the token that reads it is the
+  # WABA's — so the real-or-simulated question is the line's (roadmap 9i). Asked
+  # of the workspace, this line served our stale local copy the moment the primary
+  # token went away, and the settings card rendered a profile that was not the one
+  # live on the customer's number.
+  it "reads a second account's line for real when the workspace's own credentials have gone" do
+    primary = create(:waba, workspace:, waba_id: "9001", access_token: "primary-token")
+    second = create(:waba, workspace:, waba_id: "9002", access_token: "second-token", primary: false)
+    line.update!(waba: second, meta_business_profile: { "about" => "a stale local copy" })
+    primary.update!(access_token: nil)
+    workspace.update!(access_token: nil)
+    stub = stub_request(:get, read_endpoint)
+      .with(headers: { "Authorization" => "Bearer second-token" })
+      .to_return(status: 200, body: { data: [ live_profile ] }.to_json)
+
+    expect(workspace.reload.live?).to be(false) # the workspace answer, still "mock"
+    expect(described_class.fetch(line).profile).to eq(live_profile)
+    expect(stub).to have_been_requested.once
+    expect(line.reload.meta_business_profile).to eq(live_profile)
+  end
+
   describe "a simulated workspace" do
     let(:mock_line) { create(:phone_number, meta_phone_number_id: "mock-phone-1") }
 

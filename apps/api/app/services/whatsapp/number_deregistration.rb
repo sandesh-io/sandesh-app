@@ -33,15 +33,25 @@ module Whatsapp
       # Same reasoning as NumberRegistration: a simulated connection's token is
       # fabricated, so the real call would fail as a bad token rather than as a
       # demo. Mock and live must leave the row in the same shape.
-      return Result.new(ok: true, error: nil) unless @workspace.live?
+      #
+      # Per LINE for the same reason too, with the failure pointing the other way:
+      # asked of the workspace, retiring a REAL second-WABA line reported success
+      # without calling Meta, so the number stayed attached to the Cloud API and
+      # could not be claimed anywhere else.
+      return Result.new(ok: true, error: nil) unless @phone_number.live?
 
-      token = @workspace.credentials.access_token
-      return Result.new(ok: false, error: "No access token for this workspace.") if token.blank?
+      token = credentials.access_token
+      return Result.new(ok: false, error: "No access token for this line.") if token.blank?
 
       res = Meta::Graph.post("#{meta_id}/deregister", { messaging_product: "whatsapp" }, token:)
       return Result.new(ok: true, error: nil) if res.ok?
 
       Result.new(ok: false, error: "#{@phone_number.label}: #{res.error}")
     end
+
+    private
+
+    # The number's own WABA holds the token that may detach it.
+    def credentials = Credentials.for(@workspace, phone_number: @phone_number)
   end
 end
