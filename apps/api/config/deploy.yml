@@ -168,6 +168,9 @@ env:
     - SECRET_KEY_BASE
     # MUST be stable forever. Rotating these makes every stored per-workspace
     # WhatsApp access token permanently undecryptable (Workspace#access_token).
+    # All three or none: the initializer refuses to boot on a partial set, and
+    # bin/docker-entrypoint refuses to serve if the keys cannot read the data
+    # already stored. Custody + restore drill: docs/OPERATIONS.md "Key custody".
     - AR_ENCRYPTION_PRIMARY_KEY
     - AR_ENCRYPTION_DETERMINISTIC_KEY
     - AR_ENCRYPTION_KEY_DERIVATION_SALT
