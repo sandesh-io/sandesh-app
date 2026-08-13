@@ -47,6 +47,14 @@ module V1
 
     # POST /v1/message_templates/sync — mirror the WABA's templates from Meta,
     # so templates created in WhatsApp Manager become sendable here.
+    # Deliberately still a WORKSPACE question, unlike the per-line gates on
+    # registration, verification and business profile. Templates hang off a WABA,
+    # and Whatsapp::Templates::Import only ever reads the WABA that
+    # `workspace.credentials` resolves — the primary one. Gating this per line
+    # would let a live second-WABA line unlock a sync that then ran on the dead
+    # primary token and failed anyway. Per-WABA template sync is its own job (see
+    # roadmap 9i residual), and the same reasoning keeps Connections::Verify
+    # workspace-level.
     def sync
       unless current_workspace.live?
         return render json: { error: "Connect your WhatsApp credentials first — there is nothing to sync in mock mode." }, status: :unprocessable_entity
@@ -75,6 +83,8 @@ module V1
       )
     end
 
+    # Workspace-level for the same reason as #sync: a template is submitted to a
+    # WABA, and TemplateSubmitJob submits to the resolved (primary) one.
     def submit_for_review(template)
       if current_workspace.live?
         TemplateSubmitJob.perform_later(template.id)

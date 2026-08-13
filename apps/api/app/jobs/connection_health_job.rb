@@ -26,7 +26,8 @@ class ConnectionHealthJob < ApplicationJob
   # `force_mock` workspaces chose demo mode and have nothing at Meta to probe;
   # suspended ones can't log in, so a Graph call per day per suspended tenant
   # buys nothing. Everything else is filtered by Whatsapp::ConnectionHealth
-  # itself — `live?` is derived and can't be expressed as a WHERE clause.
+  # itself, per WABA — which account holds a usable token is a row-by-row
+  # question and can't be expressed as a WHERE clause on this table.
   def scope(workspace_id)
     return Workspace.where(id: workspace_id) if workspace_id
 

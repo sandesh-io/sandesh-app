@@ -10,6 +10,14 @@ fi
 # this app, and the worker role must not race the web role for the schema lock.
 if [ "${1}" == "./bin/thrust" ] || [ "${1}" == "./bin/rails" ]; then
   ./bin/rails db:prepare
+
+  # Refuse to serve on keys that cannot read the stored data. A MISSING
+  # AR_ENCRYPTION_* key already fails in the initializer; a DIFFERENT one does
+  # not — the app boots, looks healthy, and every stored WhatsApp token is
+  # silently unreadable until the next send. `set -e` above turns the abort into
+  # a dead container, so kamal-proxy keeps routing to the previous one, which
+  # still holds the working keys. See docs/OPERATIONS.md, "Key custody".
+  ./bin/rails sandesh:encryption:verify
 fi
 
 exec "${@}"

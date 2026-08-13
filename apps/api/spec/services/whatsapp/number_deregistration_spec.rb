@@ -45,6 +45,24 @@ RSpec.describe Whatsapp::NumberDeregistration do
     # fabricated token.
   end
 
+  # Asked of the workspace, retiring a REAL second-WABA line reported success
+  # without calling Meta — so the number stayed attached to the Cloud API and
+  # could not be claimed anywhere else (roadmap 9i).
+  it "really detaches a second account's line when the workspace's own credentials have gone" do
+    primary = create(:waba, workspace:, waba_id: "9001", access_token: "primary-token")
+    second = create(:waba, workspace:, waba_id: "9002", access_token: "second-token", primary: false)
+    line.update!(waba: second)
+    primary.update!(access_token: nil)
+    workspace.update!(access_token: nil)
+    stub = stub_request(:post, endpoint)
+      .with(headers: { "Authorization" => "Bearer second-token" })
+      .to_return(status: 200, body: { success: true }.to_json)
+
+    expect(workspace.reload.live?).to be(false) # the workspace answer, still "mock"
+    expect(described_class.call(line).ok?).to be(true)
+    expect(stub).to have_been_requested.once
+  end
+
   # A deregistration is never allowed to be the reason history disappears.
   it "touches no conversation or message" do
     stub_request(:post, endpoint).to_return(status: 200, body: {}.to_json)

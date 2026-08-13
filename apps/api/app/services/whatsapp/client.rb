@@ -22,10 +22,16 @@ module Whatsapp
       def retryable? = !ok && retryable
     end
 
-    # `live?` is derived from credential presence (see Workspace#live?), so this
-    # can no longer silently mock a workspace that believes it is live.
+    # Gated per LINE, not per workspace (see PhoneNumber#live?): the token is
+    # WABA-scoped, so whether a send is real is a property of the line's own
+    # credentials. Gating on Workspace#live? mocked a live second-WABA line as
+    # soon as the primary WABA's token was cleared.
+    #
+    # Anything that stands in for Meta's receipts (MockLifecycleJob) must ask the
+    # same question about the same line — a real send with a simulated lifecycle
+    # invents delivered/read events Meta never sent.
     def self.for(phone_number)
-      phone_number.workspace.live? ? new(phone_number) : MockClient.new(phone_number)
+      phone_number.live? ? new(phone_number) : MockClient.new(phone_number)
     end
 
     def initialize(phone_number)
@@ -176,10 +182,16 @@ module Whatsapp
     #
     # Never raises: a bookkeeping failure must not turn a reportable send error
     # into a crashed job that Meta's own retries then duplicate.
+    #
+    # Recorded against the account that actually lost the token — this line's
+    # WABA, which Connections::Status maps to the row that owns its status. Asked
+    # of the workspace, a second WABA's outage was recorded on the wrong row AND
+    # swallowed entirely whenever the primary was already lost.
     def flag_connection_lost(reason)
-      return if @workspace.connection_status == "connection_lost"
+      waba = @phone_number.waba
+      return if Connections::Status.lost?(@workspace, waba:)
 
-      @workspace.connection_lost!(reason)
+      Connections::Status.lost!(@workspace, reason, waba:)
       Notification.broadcast(workspace: @workspace, kind: "system",
                              title: "WhatsApp connection lost",
                              body: "#{reason} Messages won't send until you reconnect.",

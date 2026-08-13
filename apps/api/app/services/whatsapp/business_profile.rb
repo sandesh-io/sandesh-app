@@ -32,7 +32,13 @@ module Whatsapp
         return Result.new(ok: false, profile: {}, error: "This line has no Meta phone number ID yet.") if meta_id.nil?
         # A simulated connection has nothing at Meta to read. Its stored profile
         # is whatever the demo wrote, which is the honest answer here.
-        return Result.new(ok: true, profile: phone_number.meta_business_profile, error: nil) unless phone_number.workspace.live?
+        #
+        # Asked per LINE (PhoneNumber#live?), because the token is WABA-scoped and
+        # so is the profile's front door. Asked of the workspace, a line on a
+        # second WABA holding its own token served our stale local copy the moment
+        # the primary token went away — the settings card then rendered a profile
+        # that was not the one live on that number.
+        return Result.new(ok: true, profile: phone_number.meta_business_profile, error: nil) unless phone_number.live?
 
         token = credentials(phone_number).access_token
         return Result.new(ok: false, profile: {}, error: "No access token for this line.") if token.blank?
@@ -59,7 +65,7 @@ module Whatsapp
         meta_id = phone_number.meta_phone_number_id.presence
         return Result.new(ok: false, profile: {}, error: "This line has no Meta phone number ID yet.") if meta_id.nil?
 
-        unless phone_number.workspace.live?
+        unless phone_number.live?
           # Faithful simulation: the same fields land in the same column, so the
           # settings card and the next fetch behave exactly as they will live.
           merged = phone_number.meta_business_profile.to_h.merge(payload)

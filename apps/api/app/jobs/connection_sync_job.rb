@@ -14,7 +14,14 @@ class ConnectionSyncJob < ApplicationJob
     workspace = Workspace.find_by(id: workspace_id)
     return if workspace.nil?
 
-    return sync_simulated(workspace) unless workspace.live?
+    # Simulate only when there is nothing anywhere to read WITH. Asked of the
+    # workspace alone, a tenant whose primary token had gone while a second WABA
+    # still held its own fell into sync_simulated — which stamps every line
+    # registered / VERIFIED / CONNECTED, fabricating state onto lines Meta knows
+    # are real. The per-line steps below (registration, business profile) each ask
+    # their own line, so a mixed workspace syncs what it can and reports the rest
+    # in connection_error.
+    return sync_simulated(workspace) unless workspace.live? || any_line_live?(workspace)
 
     problems = []
     problems.concat(sync_numbers(workspace))
@@ -25,12 +32,20 @@ class ConnectionSyncJob < ApplicationJob
     problems.concat(sync_messaging_tier(workspace))
 
     workspace.update!(
-      token_verified_at: Time.current,
+      # Proof of reach for the credentials the WORKSPACE resolves — the primary
+      # WABA's. A run that only got through on a second WABA's token says nothing
+      # about the primary one, and stamping it here would hide a dead primary from
+      # every staleness check that reads this column.
+      token_verified_at: workspace.live? ? Time.current : workspace.token_verified_at,
       connection_error: problems.any? ? problems.join(" · ") : nil
     )
   end
 
   private
+
+  # Retired lines excluded: a line that no longer sends must not be the reason we
+  # treat the whole connection as real.
+  def any_line_live?(workspace) = workspace.phone_numbers.active.includes(:waba).any?(&:live?)
 
   def sync_numbers(workspace)
     result = Whatsapp::PhoneNumberSync.call(workspace)

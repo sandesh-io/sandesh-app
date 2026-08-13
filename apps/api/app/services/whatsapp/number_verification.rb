@@ -97,18 +97,28 @@ module Whatsapp
     private
 
     def meta_id = @phone_number.meta_phone_number_id.presence
-    def token = @workspace.credentials.access_token
+
+    # Meta scopes the token to the WABA, and request_code/verify_code are calls
+    # against the number node under that WABA — so the line's own token, never
+    # the primary's.
+    def credentials = Credentials.for(@workspace, phone_number: @phone_number)
+    def token = credentials.access_token
 
     # Mock and live take the same two-step path; only the transport differs, so
     # nothing above this line branches on mode (docs/CLAUDE.md rule 6).
-    def simulated? = !@workspace.live?
+    #
+    # Asked per LINE: a line on a second WABA verifies against Meta on its own
+    # token. Asked of the workspace, the moment the primary token went away that
+    # real line started accepting MOCK_CODE — a code Meta never sent — and the
+    # customer's number was marked VERIFIED and registered without one call.
+    def simulated? = !@phone_number.live?
 
     # A line with no Meta id can't be verified in either mode — there is nothing
     # to name in the request, simulated or not. The token guard is live-only:
     # the simulation never opens a socket.
     def preflight
       return failure("This line has no Meta phone number ID yet.") if meta_id.nil?
-      return failure("No access token for this workspace.") if !simulated? && token.blank?
+      return failure("No access token for this line.") if !simulated? && token.blank?
 
       nil
     end

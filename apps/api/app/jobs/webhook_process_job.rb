@@ -165,7 +165,7 @@ class WebhookProcessJob < ApplicationJob
     waba ||= workspace.primary_waba
 
     case field
-    when "account_update" then apply_account_update(workspace, value)
+    when "account_update" then apply_account_update(workspace, waba, value)
     when "account_review_update" then apply_account_review(workspace, waba, value, event_time)
     when "business_capability_update" then apply_business_capability(workspace, waba, value, event_time)
     when "phone_number_quality_update" then apply_quality_update(workspace, value)
@@ -291,19 +291,24 @@ class WebhookProcessJob < ApplicationJob
     CONVERSATION_CAP_TIERS[raw.to_i]
   end
 
-  def apply_account_update(workspace, value)
+  # `entry.id` named the WABA this event is about, so the status goes on that
+  # account — Connections::Status maps it to the row that owns it (the primary
+  # WABA shares the legacy workspace columns; a second WABA moves alone). Written
+  # straight to the workspace, one WABA being disabled at Meta declared the whole
+  # tenant disconnected, and the reconnect left the WABA row reading "lost".
+  def apply_account_update(workspace, waba, value)
     event = value["event"].to_s
 
     if (reason = CONNECTION_LOST_EVENTS[event])
       detail = value.dig("ban_info", "waba_ban_state").presence ||
                value.dig("disconnection_info", "reason").presence
-      workspace.connection_lost!([ reason, detail ].compact.join(" ").strip)
+      Connections::Status.lost!(workspace, [ reason, detail ].compact.join(" ").strip, waba:)
       notify(workspace, "WhatsApp disconnected", "#{reason} Reconnect in Settings to keep sending.")
       return
     end
 
-    if RECONNECTED_EVENTS.include?(event) && workspace.connection_status == "connection_lost"
-      workspace.update!(connection_status: "connected", connection_error: nil)
+    if RECONNECTED_EVENTS.include?(event) && Connections::Status.lost?(workspace, waba:)
+      Connections::Status.restored!(workspace, waba:)
       return
     end
 
@@ -558,11 +563,15 @@ class WebhookProcessJob < ApplicationJob
       wa_id = im["from"].to_s.delete("^0-9")
       next if wa_id.blank?
 
-      # A live workspace must mirror Meta exactly. A simulated/demo inbound (injected
+      # A live line must mirror Meta exactly. A simulated/demo inbound (injected
       # locally for demos) has no real conversation on Meta's side, so honouring it opens
       # a phantom 24h window — the agent then sends free-form text that Meta accepts but
       # never delivers (status stuck at "sent" forever). Ignore fabricated inbounds live.
-      next if workspace.live? && Message.simulated_wa_id?(im["id"])
+      #
+      # Per LINE, because the window is per (line, contact) and the transport is
+      # per line: a real second-WABA line inside a workspace with no primary
+      # credentials was honouring fabricated inbounds and opening that window.
+      next if phone_number.live? && Message.simulated_wa_id?(im["id"])
 
       # A reply may come from someone we never imported — provision the contact so the
       # conversation appears in the inbox instead of vanishing. Consent stays "unknown"

@@ -227,11 +227,22 @@ cd apps/api
 bin/rails db:encryption:init   # paste the three AR_ENCRYPTION_* values in as KEY=value
 ```
 
-> **Back `.env.production` up somewhere other than this laptop.**
+> **Back `.env.production` up somewhere other than this laptop, now.**
 > `SECRET_KEY_BASE` signs the auth tokens — rotating it logs every user out.
 > The `AR_ENCRYPTION_*` keys encrypt `Workspace#access_token` — rotating those
 > makes every connected WhatsApp account's stored token permanently
 > undecryptable, and reconnecting through Embedded Signup is the only recovery.
+
+```bash
+bin/secrets push     # -> AWS SSM Parameter Store (SecureString), then verifies
+bin/secrets check    # both homes agree, by digest, exposing neither value
+```
+
+Two readable copies are required, not one: Parameter Store **and** a password
+manager outside AWS. The GitHub Actions secrets below do not count — they are
+write-only, so they can deploy the keys but can never give them back. Custody,
+the boot check that refuses to serve on keys that cannot read the data, and the
+restore drill: [OPERATIONS.md](OPERATIONS.md#key-custody).
 
 Per-tenant WhatsApp credentials are deliberately **not** here. They arrive via
 Embedded Signup and live in workspace columns; `Whatsapp::Credentials` refuses
