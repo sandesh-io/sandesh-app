@@ -182,6 +182,24 @@ only. Two ways to get one:
 Note: marketing templates need an opt-out line ("Reply STOP to opt out") — both
 Meta and AU/UK law expect it, and Sandesh enforces it at creation.
 
+## 5b. Key custody — do this before the first real customer
+
+The moment a customer connects through Embedded Signup, their access token is in
+the database encrypted with the `AR_ENCRYPTION_*` keys. Lose those keys and no
+recovery exists but asking every customer to run Embedded Signup again.
+
+```bash
+cd apps/api
+bin/secrets push     # -> AWS SSM Parameter Store, then reads it back to verify
+bin/secrets check    # both homes agree, by digest, exposing neither value
+```
+
+Then put a copy of `.env.production` in a password manager **outside** AWS, and
+run the restore drill once so it is known to work rather than assumed:
+[OPERATIONS.md → Key custody](OPERATIONS.md#key-custody). The deploy refuses to
+serve on keys that cannot read the data already stored, which turns this from a
+silent loss into a failed deploy — but only after the keys are already wrong.
+
 ## 6. First live send
 
 1. Make sure your verified recipient exists as an **opted-in contact**

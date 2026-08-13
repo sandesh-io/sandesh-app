@@ -179,9 +179,121 @@ The rules, all covered by `spec/requests/token_hygiene_spec.rb`:
   for a leak — one response would carry every customer's credential. It is
   swept by the same spec.
 
-Rotating `SECRET_KEY_BASE` or the `AR_ENCRYPTION_*` keys makes every stored
-token permanently undecryptable. They are marked "MUST be stable forever" in
-`deploy.yml` for that reason.
+Rotating the `AR_ENCRYPTION_*` keys makes every stored token permanently
+undecryptable. They are marked "MUST be stable forever" in `deploy.yml` for that
+reason, and custody is the next section.
+
+---
+
+## Key custody
+
+Not all secrets here are equally expensive to lose. Only the first row has no
+recovery:
+
+| Secret | Losing it costs |
+|---|---|
+| `AR_ENCRYPTION_PRIMARY_KEY` · `_DETERMINISTIC_KEY` · `_KEY_DERIVATION_SALT` | **Every stored WhatsApp token is unreadable forever.** Each customer re-runs Embedded Signup — the one flow we cannot ask them to repeat |
+| `SECRET_KEY_BASE` | Every session dies at once (auth tokens are Rails `signed_id`s). Users log back in; nothing is destroyed |
+| `POSTGRES_PASSWORD`, `WHATSAPP_VERIFY_TOKEN` | Rotate on the accessory / in Meta's dashboard and redeploy |
+
+### Neither existing home is a backup
+
+The values live in `apps/api/.env.production` on the operator's laptop, and in
+the repo's GitHub Actions secrets. That reads like two copies and is not one:
+
+- **GitHub Actions secrets are write-only.** The deploy can use them; nobody can
+  read them back. They cannot answer "what was the key".
+- The laptop copy is therefore the *only* readable copy, and it is one disk
+  failure from taking every customer's connection with it.
+
+So **two independent readable copies are mandatory**, not either/or:
+
+```bash
+cd apps/api
+bin/secrets push     # -> AWS SSM Parameter Store, SecureString, /sandesh/production/*
+bin/secrets check    # confirms both homes match, by digest, exposing neither
+```
+
+Parameter Store covers the live risk (the laptop dies) and uses the AWS account
+that already fronts the box over SSM, so nothing new is installed. It does **not**
+cover losing access to the AWS account itself — the box and the keys would go
+together — which is why a second copy belongs in a password manager, outside AWS.
+Store the whole `.env.production` there as one secure note, not key by key: a
+partial set is what produces a boot that half-works.
+
+Parameter Store is a **backup, not the source**: the deploy still reads
+`.env.production` (manual) or the GitHub Actions secrets (CI), exactly as
+[DEPLOY.md](DEPLOY.md) describes. Nothing pulls from AWS at deploy time, so a
+`bin/secrets push` that was never run changes nothing about the running app —
+and everything about what happens after the laptop dies.
+
+### The boot check
+
+`bin/docker-entrypoint` runs `bin/rails sandesh:encryption:verify` on the web
+role after `db:prepare`. It reads every encrypted value in the database and tries
+to decrypt it (`Encryption::Audit`, which finds the models by asking them, so a
+new model with a token on it is covered without editing a list).
+
+Two different failures, deliberately caught in two different places:
+
+- **A missing key** fails in `config/initializers/active_record_encryption.rb`,
+  before anything connects. All three or none — a declared-but-empty variable is
+  rejected too, because that is how a half-configured deploy actually arrives.
+- **A key that is present but wrong** only shows up in the data, which is what
+  the boot check reads. On failure the container exits, kamal-proxy keeps routing
+  to the previous one, and that container still holds the working keys. A healthy
+  run prints `N encrypted value(s) across M attribute(s) decrypt with the current
+  keys.`
+
+`SANDESH_SKIP_ENCRYPTION_CHECK=1` boots anyway. It means *the loss is accepted
+and those rows are being abandoned* — every affected customer must reconnect. It
+is not a way to get a deploy out.
+
+### Restore drill
+
+Run this on purpose, on a schedule, before it is needed — into a scratch
+directory, never over a working `.env.production`:
+
+```bash
+cd apps/api
+ENV_FILE=/tmp/keys-drill/.env.production bin/secrets pull   # 1. recover
+ENV_FILE=/tmp/keys-drill/.env.production bin/secrets check  # 2. does it match?
+```
+
+Step 2 compares the restored file against Parameter Store. To compare against
+what is **actually deployed**, ask the running container — fingerprints are
+truncated SHA-256, safe to read and paste:
+
+```bash
+bundle exec kamal app exec --reuse "bin/rails sandesh:encryption:fingerprint"
+```
+
+Every fingerprint must match the restored copy. If one differs, the restored
+copy is the wrong generation of keys — find the right one before deploying, not
+after.
+
+A real recovery, in order:
+
+1. **Keys first, database second.** Restoring Postgres onto a box with the wrong
+   keys produces a database whose tokens nothing can read.
+2. `bin/secrets pull` into `apps/api/.env.production` (or paste from the password
+   manager). Refuses to overwrite an existing file without `--force`.
+3. Re-enter the same values in the repo's GitHub Actions secrets, so the CI
+   deploy matches the manual one. There is no way to verify this by reading —
+   the next deploy's boot check is the verification.
+4. Deploy, then read the boot log for the `decrypt with the current keys` line.
+5. Confirm a real send, on one line, to one number. A token that decrypts still
+   has to be a token Meta accepts.
+
+### Rotation
+
+`SECRET_KEY_BASE` can be rotated whenever it needs to be; the cost is that every
+user logs in again. The `AR_ENCRYPTION_*` keys cannot, not by replacement — Rails
+decrypts with the key that encrypted the value, so swapping them abandons the
+data. Active Record supports a list of previous keys for decryption while new
+writes use the current one; that is the only non-destructive path, and it is not
+configured here. Anyone rotating these must add it first and re-encrypt, or
+accept the loss above in writing.
 
 ---
 
@@ -195,6 +307,7 @@ token permanently undecryptable. They are marked "MUST be stable forever" in
 | `CAMPAIGN_SENDS_PER_WABA` | worker | Concurrent campaign sends one account may hold |
 | `RAILS_MAX_THREADS` | both | Puma threads (web) / AR pool ceiling (worker) |
 | `CABLE_WORKER_POOL` | web | Action Cable threads; the other half of the web AR pool |
+| `SANDESH_SKIP_ENCRYPTION_CHECK` | web | Boots past unreadable tokens. Means the loss is accepted (above) |
 
 ---
 
