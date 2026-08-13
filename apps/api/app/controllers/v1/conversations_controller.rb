@@ -83,8 +83,9 @@ module V1
         status: result.ok? ? "sent" : "failed", wa_message_id: result.wa_message_id, error_message: result.error
       )
       # Mock mode has no Meta webhooks, so nothing else would ever move this off
-      # "sent" — the simulation has to stand in for the receipts.
-      MockLifecycleJob.perform_later(message.id) if result.ok? && !current_workspace.live?
+      # "sent" — the simulation has to stand in for the receipts. Asked of the
+      # LINE, matching the gate Whatsapp::Client.for used to pick the transport.
+      MockLifecycleJob.perform_later(message.id) if result.ok? && !convo.phone_number.live?
       render json: message.inbox_json, status: result.ok? ? :created : :bad_gateway
     end
 
@@ -114,7 +115,7 @@ module V1
         direction: "outbound", body: template.render(values, contact.name),
         status: result.ok? ? "sent" : "failed", wa_message_id: result.wa_message_id, error_message: result.error
       )
-      MockLifecycleJob.perform_later(message.id) if result.ok? && !current_workspace.live?
+      MockLifecycleJob.perform_later(message.id) if result.ok? && !convo.phone_number.live?
       render json: message.inbox_json, status: result.ok? ? :created : :bad_gateway
     end
 

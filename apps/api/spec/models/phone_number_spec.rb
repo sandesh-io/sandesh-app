@@ -29,6 +29,49 @@ RSpec.describe PhoneNumber do
     end
   end
 
+  # Meta scopes the access token to the WABA, so whether a send is real is a
+  # property of the line, not of the workspace. Workspace#live? only ever answers
+  # for the primary WABA's credentials.
+  describe "#live?" do
+    it "is false for a workspace with no credentials anywhere — the demo case" do
+      expect(workspace.default_phone_number).not_to be_live
+    end
+
+    it "is true for the default line of a live workspace" do
+      expect(create(:workspace, :live).default_phone_number).to be_live
+    end
+
+    it "is true for a second-WABA line holding its own token while the workspace resolves nothing" do
+      live = create(:workspace, :live)
+      primary = create(:waba, workspace: live, access_token: "primary-token")
+      second = create(:waba, workspace: live, primary: false, access_token: "second-token")
+      line = create(:phone_number, workspace: live, waba: second)
+
+      primary.update!(access_token: nil)
+      live.update!(access_token: nil)
+
+      expect(live.reload).not_to be_live # the workspace-level answer disagrees, and that was the bug
+      expect(line).to be_live
+    end
+
+    # Only ever MORE willing to send for real than the old workspace gate: a line
+    # whose own token is missing inside a live workspace goes to the real client
+    # and fails visibly, rather than silently simulating a delivery.
+    it "keeps the workspace answer when the line's own credentials don't resolve" do
+      live = create(:workspace, :live)
+      second = create(:waba, workspace: live, primary: false, access_token: nil)
+
+      expect(create(:phone_number, workspace: live, waba: second)).to be_live
+    end
+
+    it "is false whenever the workspace is pinned to force_mock" do
+      live = create(:workspace, :live, force_mock: true)
+      second = create(:waba, workspace: live, primary: false, access_token: "second-token")
+
+      expect(create(:phone_number, workspace: live, waba: second)).not_to be_live
+    end
+  end
+
   # Go-live safety: windows earned on the old (often simulated) number have no
   # counterpart at Meta — honouring one would 131047 on the first free-form send.
   describe "re-pointing at a different Meta number" do

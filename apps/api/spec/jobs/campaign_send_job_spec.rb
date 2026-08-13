@@ -150,6 +150,33 @@ RSpec.describe CampaignSendJob do
     end
   end
 
+  # The transport gate and the receipt simulation have to ask the same question
+  # about the same line. Asked of the workspace, a real send from a second-WABA
+  # line collected invented delivered/read receipts on top of Meta's own.
+  describe "a campaign line on a second WABA" do
+    let(:workspace) { create(:workspace) }
+    let!(:primary) { create(:waba, workspace:) } # no workspace-level credentials at all
+    let(:second) { create(:waba, workspace:, primary: false, access_token: "second-token") }
+    let!(:line) do
+      create(:phone_number, workspace:, waba: second, purpose: "campaign", meta_phone_number_id: "555777")
+    end
+
+    before { primary.update!(access_token: nil) }
+
+    it "sends on the line's own token and simulates nothing" do
+      stub = stub_request(:post, "https://graph.facebook.com/v25.0/555777/messages")
+        .with(headers: { "Authorization" => "Bearer second-token" })
+        .to_return(status: 200, body: { messages: [ { id: "wamid.second.1" } ] }.to_json)
+
+      described_class.perform_now(campaign.id, contact.id)
+
+      expect(stub).to have_been_requested
+      expect(campaign.messages.sole).to have_attributes(status: "sent", wa_message_id: "wamid.second.1",
+                                                        phone_number_id: line.id)
+      expect(MockLifecycleJob).not_to have_been_enqueued
+    end
+  end
+
   # GoodJob enforces these limits only under its own adapter, and the suite
   # runs on the :test adapter — so what is testable here is the thing that
   # actually goes wrong: the key that decides who shares a budget, and the

@@ -20,6 +20,39 @@ RSpec.describe Whatsapp::Client do
     it "returns the mock when a configured workspace is pinned with force_mock" do
       expect(described_class.for(create(:workspace, :live, force_mock: true).default_phone_number)).to be_a(Whatsapp::MockClient)
     end
+
+    # The token is WABA-scoped, so "is this send real" is a property of the LINE.
+    # Gated on the workspace, a second-WABA line got MockClient the moment the
+    # primary token went away — and the campaign reported "sent" for a message
+    # Meta never received.
+    describe "a line on a second WABA" do
+      let(:workspace) { create(:workspace, :live) }
+      let!(:primary) { create(:waba, workspace:, access_token: "primary-token") }
+      let(:second) { create(:waba, workspace:, primary: false, access_token: "second-token") }
+      let(:line) { create(:phone_number, workspace:, waba: second) }
+
+      it "sends for real on its own token even after the primary WABA loses its" do
+        primary.update!(access_token: nil)
+        workspace.update!(access_token: nil) # legacy column too — nothing left at workspace level
+
+        expect(workspace.reload.live?).to be(false) # the workspace-level answer, still "mock"
+        expect(described_class.for(line)).to be_a(described_class)
+      end
+
+      # Failing visibly beats simulating: a real client with no token gets Meta's
+      # 190 and flags the connection, where the mock would invent a delivery.
+      it "does not fall back to the mock when its own token is missing inside a live workspace" do
+        second.update!(access_token: nil)
+
+        expect(described_class.for(line)).to be_a(described_class)
+      end
+
+      it "still honours force_mock — demo mode is workspace-wide" do
+        workspace.update!(force_mock: true)
+
+        expect(described_class.for(line)).to be_a(Whatsapp::MockClient)
+      end
+    end
   end
 
   describe "#send_template" do

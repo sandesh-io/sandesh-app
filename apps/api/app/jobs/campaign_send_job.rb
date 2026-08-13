@@ -118,7 +118,10 @@ class CampaignSendJob < ApplicationJob
     )
 
     Campaign.update_counters(campaign.id, result.ok? ? { sent_count: 1 } : { failed_count: 1 })
-    MockLifecycleJob.perform_later(message.id) unless campaign.workspace.live?
+    # Same line, same question Whatsapp::Client.for just asked. Gated on the
+    # workspace instead, a real send from a second-WABA line collected simulated
+    # delivered/read receipts on top of Meta's own.
+    MockLifecycleJob.perform_later(message.id) unless line.live?
 
     finalize(campaign)
   rescue ActiveRecord::RecordNotUnique

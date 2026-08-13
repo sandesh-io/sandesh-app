@@ -22,10 +22,16 @@ module Whatsapp
       def retryable? = !ok && retryable
     end
 
-    # `live?` is derived from credential presence (see Workspace#live?), so this
-    # can no longer silently mock a workspace that believes it is live.
+    # Gated per LINE, not per workspace (see PhoneNumber#live?): the token is
+    # WABA-scoped, so whether a send is real is a property of the line's own
+    # credentials. Gating on Workspace#live? mocked a live second-WABA line as
+    # soon as the primary WABA's token was cleared.
+    #
+    # Anything that stands in for Meta's receipts (MockLifecycleJob) must ask the
+    # same question about the same line — a real send with a simulated lifecycle
+    # invents delivered/read events Meta never sent.
     def self.for(phone_number)
-      phone_number.workspace.live? ? new(phone_number) : MockClient.new(phone_number)
+      phone_number.live? ? new(phone_number) : MockClient.new(phone_number)
     end
 
     def initialize(phone_number)
