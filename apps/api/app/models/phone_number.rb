@@ -84,6 +84,28 @@ class PhoneNumber < ApplicationRecord
   # and still owns its threads — it just cannot originate another message.
   def sendable? = deactivated_at.nil?
 
+  # Real Graph API or the mock, decided for THIS line. Meta scopes the access
+  # token to the WABA, so a line hanging off a second WABA is live on its own
+  # token — Workspace#live? only ever answers for the primary WABA's credentials
+  # (Whatsapp::Credentials.resolve_token refuses to let a non-primary WABA fall
+  # back to them). Gating the transport on the workspace therefore handed a
+  # perfectly good second-WABA line MockClient the moment the PRIMARY token went
+  # away: the campaign recorded "sent" and Meta never saw the message.
+  #
+  # Falls back to the workspace answer rather than replacing it, so this is only
+  # ever MORE willing to send for real than the old gate. A line whose own
+  # credentials don't resolve inside a live workspace goes to the real client and
+  # fails visibly (Meta error 190 → connection_lost) instead of silently
+  # simulating a delivery that never happened. Mock is reserved for a workspace
+  # with no credentials anywhere — the demo case it exists for.
+  #
+  # force_mock stays workspace-wide on purpose: demo mode means the whole tenant.
+  def live?
+    return false if workspace.force_mock?
+
+    Whatsapp::Credentials.for(workspace, phone_number: self).configured? || workspace.live?
+  end
+
   # Retire the line locally. Pairs with Whatsapp::NumberDeregistration: that
   # call stops Meta accepting sends, this one stops Sandesh attempting them,
   # and NEITHER touches a conversation or a message. Deleting the row to
