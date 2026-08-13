@@ -235,6 +235,71 @@ RSpec.describe ConnectionSyncJob do
     end
   end
 
+  # Asked of the workspace alone, a tenant whose primary token had gone while a
+  # second WABA still held its own fell into sync_simulated — which stamps every
+  # line registered / VERIFIED / CONNECTED, fabricating state onto a line Meta
+  # knows is real (roadmap 9i).
+  describe "a workspace whose primary token has gone while a second WABA still holds one" do
+    let(:workspace) { create(:workspace, :live, waba_id: "9001", phone_number_id: "555001", access_token: nil) }
+    let!(:primary) { create(:waba, workspace:, waba_id: "9001", access_token: nil) }
+    let!(:second) { create(:waba, workspace:, waba_id: "9002", access_token: "second-token", primary: false) }
+    let!(:line) { create(:phone_number, workspace:, waba: second, meta_phone_number_id: "555888") }
+
+    before do
+      # Out of the way: the default line resolves through the dead primary, and
+      # what happens to a line with no credentials anywhere is PhoneNumber#live?'s
+      # question, not this job's.
+      workspace.default_phone_number.update!(registered_at: 1.day.ago)
+      stub_request(:get, %r{graph\.facebook\.com/v25\.0/9002/phone_numbers})
+        .to_return(status: 200, body: { data: [ { id: "555888", display_phone_number: "+61 400 222 222",
+                                                  status: "CONNECTED" } ] }.to_json)
+      stub_request(:get, %r{graph\.facebook\.com/v25\.0/555888/whatsapp_business_profile})
+        .to_return(status: 200, body: { data: [ { about: "The second account" } ] }.to_json)
+      # Everything that still resolves through the dead primary credentials fails,
+      # which is the honest answer for it.
+      stub_request(:get, %r{graph\.facebook\.com/v25\.0/9001})
+        .to_return(status: 401, body: { error: { message: "Invalid OAuth access token", code: 190 } }.to_json)
+    end
+
+    it "registers the live line against Meta instead of fabricating the row" do
+      register = stub_request(:post, "https://graph.facebook.com/v25.0/555888/register")
+        .with(headers: { "Authorization" => "Bearer second-token" })
+        .to_return(status: 200, body: { success: true }.to_json)
+
+      described_class.perform_now(workspace.id)
+
+      expect(register).to have_been_requested.once
+      expect(line.reload.registered_at).to be_present
+      # sync_simulated's blanket stamp would have invented all three of these.
+      expect(line.code_verification_status).to be_nil
+      expect(line.quality_rating).to be_nil
+      expect(second.reload.messaging_tier).to be_nil
+    end
+
+    it "reads the second account's profile for real and reports the dead primary" do
+      stub_request(:post, "https://graph.facebook.com/v25.0/555888/register")
+        .to_return(status: 200, body: { success: true }.to_json)
+
+      described_class.perform_now(workspace.id)
+
+      expect(line.reload.meta_business_profile).to include("about" => "The second account")
+      expect(workspace.reload.connection_error).to match(/9001/)
+    end
+
+    # token_verified_at is proof of reach for the credentials the WORKSPACE
+    # resolves. A run that only got through on a second WABA's token says nothing
+    # about the primary one, and stamping it here would hide a dead primary from
+    # every staleness check that reads the column.
+    it "does not claim the workspace's own token was verified" do
+      stub_request(:post, "https://graph.facebook.com/v25.0/555888/register")
+        .to_return(status: 200, body: { success: true }.to_json)
+
+      described_class.perform_now(workspace.id)
+
+      expect(workspace.reload.token_verified_at).to be_nil
+    end
+  end
+
   it "does nothing for a workspace that no longer exists" do
     expect { described_class.perform_now(-1) }.not_to raise_error
   end

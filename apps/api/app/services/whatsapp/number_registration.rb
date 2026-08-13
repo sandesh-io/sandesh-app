@@ -26,15 +26,23 @@ module Whatsapp
 
     def call
       meta_id = @phone_number.meta_phone_number_id.presence
-      token = @workspace.credentials.access_token
       return Result.new(ok: false, error: "This line has no Meta phone number ID yet.") if meta_id.nil?
       # A simulated connection has no number at Meta to register, and its token
       # is fabricated — calling the real endpoint with it would fail as a bogus
       # token rather than as a demo. Mark the line usable instead, exactly as
       # ConnectionSyncJob#sync_simulated does at connect time, so the mock and
       # the real flow leave the row in the same shape.
-      return simulate unless @workspace.live?
-      return Result.new(ok: false, error: "No access token for this workspace.") if token.blank?
+      #
+      # Asked per LINE, and this is the sharpest of the WABA-scoped gates: asked
+      # of the workspace, a REAL line on a second WABA got `simulate` the moment
+      # the primary token went away, stamping registered_at + meta_status
+      # CONNECTED for a registration Meta never performed. The UI then called the
+      # line ready and every send on it failed at Meta with nothing on the row to
+      # explain why.
+      return simulate unless @phone_number.live?
+
+      token = credentials.access_token
+      return Result.new(ok: false, error: "No access token for this line.") if token.blank?
 
       res = Meta::Graph.post("#{meta_id}/register",
                              { messaging_product: "whatsapp", pin: @workspace.two_step_pin! },
@@ -54,6 +62,10 @@ module Whatsapp
     end
 
     private
+
+    # Per-line credentials: registration is a call against the number's own WABA,
+    # so it goes out on that WABA's token, never the primary's.
+    def credentials = Credentials.for(@workspace, phone_number: @phone_number)
 
     def simulate
       @phone_number.update!(registered_at: Time.current, meta_status: "CONNECTED")

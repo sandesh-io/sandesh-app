@@ -69,6 +69,32 @@ RSpec.describe WebhookProcessJob do
     expect(contact.messages.inbound.count).to eq(0)
   end
 
+  # Per LINE, because the window is per (line, contact) and so is the transport:
+  # a real second-WABA line inside a workspace with no primary credentials was
+  # honouring fabricated inbounds and opening that phantom window (roadmap 9i).
+  it "ignores a simulated inbound on a live line whose workspace resolves nothing" do
+    mixed = create(:workspace, :live, waba_id: "9001", access_token: nil)
+    create(:waba, workspace: mixed, waba_id: "9001", access_token: nil)
+    second = create(:waba, workspace: mixed, waba_id: "9002", access_token: "second-token", primary: false)
+    line = create(:phone_number, workspace: mixed, waba: second, meta_phone_number_id: "PNSECOND")
+    contact = create(:contact, workspace: mixed, wa_id: "9779851177326", last_inbound_at: nil)
+
+    expect(mixed.live?).to be(false)
+    expect(line.live?).to be(true)
+
+    event = WebhookEvent.ingest!(dedupe_key: SecureRandom.hex, payload: {
+      "entry" => [ { "changes" => [ { "value" => {
+        "metadata" => { "phone_number_id" => "PNSECOND" },
+        "messages" => [ { "from" => "9779851177326", "id" => "wamid.sim.price1", "type" => "text",
+                          "text" => { "body" => "price kati ho?" } } ]
+      } } ] } ]
+    })
+    described_class.perform_now(event.id)
+
+    expect(contact.reload.window_open?).to be(false)
+    expect(contact.messages.inbound.count).to eq(0)
+  end
+
   it "still stores a simulated inbound on a mock workspace (demo mode)" do
     # mock is the factory default — the simulation tooling must keep working for demos.
     contact = create(:contact, workspace:, wa_id: "9779851177326", last_inbound_at: nil)

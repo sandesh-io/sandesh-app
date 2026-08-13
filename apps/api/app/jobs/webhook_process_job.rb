@@ -563,11 +563,15 @@ class WebhookProcessJob < ApplicationJob
       wa_id = im["from"].to_s.delete("^0-9")
       next if wa_id.blank?
 
-      # A live workspace must mirror Meta exactly. A simulated/demo inbound (injected
+      # A live line must mirror Meta exactly. A simulated/demo inbound (injected
       # locally for demos) has no real conversation on Meta's side, so honouring it opens
       # a phantom 24h window — the agent then sends free-form text that Meta accepts but
       # never delivers (status stuck at "sent" forever). Ignore fabricated inbounds live.
-      next if workspace.live? && Message.simulated_wa_id?(im["id"])
+      #
+      # Per LINE, because the window is per (line, contact) and the transport is
+      # per line: a real second-WABA line inside a workspace with no primary
+      # credentials was honouring fabricated inbounds and opening that window.
+      next if phone_number.live? && Message.simulated_wa_id?(im["id"])
 
       # A reply may come from someone we never imported — provision the contact so the
       # conversation appears in the inbox instead of vanishing. Consent stays "unknown"
