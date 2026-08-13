@@ -84,9 +84,15 @@ module Whatsapp
     end
 
     def call
-      # A simulated connection has no token at Meta to debug and no account to
-      # read. Probing it would report every demo workspace as lost.
-      return Result.new(ok: true, checks: [], error: NOT_LIVE) unless @workspace.live?
+      # A demo workspace has no token at Meta to debug and no account to read.
+      # Probing it would report every one of them as lost.
+      #
+      # Deliberately NOT Workspace#live?: that resolves the PRIMARY WABA's
+      # credentials only, so a workspace whose primary token is gone while a
+      # second WABA still holds its own was skipped whole — the one case where a
+      # probe has something to find. resolve_targets already drops simulated and
+      # tokenless accounts, so nothing fabricated is reached from here.
+      return Result.new(ok: true, checks: [], error: NOT_LIVE) if @workspace.force_mock?
 
       targets = resolve_targets
       return Result.new(ok: true, checks: [], error: NOT_CONFIGURED) if targets.empty?
@@ -106,6 +112,11 @@ module Whatsapp
 
       credentials = @workspace.credentials
       return [] if credentials.access_token.blank? || credentials.waba_id.blank?
+      # Same fail-closed prefix check target_for applies to a row, and for the
+      # same reason: a fabricated id has nothing at Meta to answer, so probing it
+      # would report a demo connection as lost (Connections::Disconnect keys on
+      # this prefix identically).
+      return [] if credentials.waba_id.to_s.start_with?(Waba::SIMULATED_PREFIX)
 
       [ Target.new(waba: nil, waba_id: credentials.waba_id, token: credentials.access_token) ]
     end
@@ -161,33 +172,20 @@ module Whatsapp
       [ :unknown, res.error ]
     end
 
+    # Which row a status change lands on is Connections::Status' rule, not this
+    # probe's — the send path, the account webhook and the Verify button all have
+    # to agree with it.
     def record_loss(target, reason)
-      already_lost = status_of(target) == "connection_lost"
-      # The primary WABA and the legacy columns describe the same connection, so
-      # the workspace method owns both (it dual-writes). A second WABA is its own
-      # account and moves alone — flipping the workspace on its failure would
-      # tell a customer whose main line is fine that everything is down.
-      if target.waba.nil? || target.waba.primary?
-        @workspace.connection_lost!(reason)
-      else
-        target.waba.connection_lost!(reason)
-      end
+      already_lost = Connections::Status.lost?(@workspace, waba: target.waba)
+      Connections::Status.lost!(@workspace, reason, waba: target.waba)
       notify(target, reason) unless already_lost
       Check.new(waba_id: target.waba_id, status: "lost", error: reason)
     end
 
     def record_health(target)
-      if target.waba.nil? || target.waba.primary?
-        @workspace.connection_restored!
-      elsif target.waba.connection_status == "connection_lost"
-        target.waba.connection_restored!
-      else
-        target.waba.update!(token_verified_at: Time.current)
-      end
+      Connections::Status.restored!(@workspace, waba: target.waba)
       Check.new(waba_id: target.waba_id, status: "healthy", error: nil)
     end
-
-    def status_of(target) = (target.waba || @workspace).connection_status
 
     def stamp_checked(target) = target.waba&.update_columns(token_checked_at: Time.current, updated_at: Time.current)
 

@@ -43,6 +43,23 @@ RSpec.describe Meta::UserRequestResolver do
       expect(Notification.count).to eq(0)
       expect(workspace.reload.connection_error).to match(/removed from your Meta account/)
     end
+
+    # The token is per WABA but the APP is one: removing it kills every token Meta
+    # ever issued us for this customer. A second WABA left reading "connected"
+    # would keep sending into a dead credential.
+    it "marks every connected WABA lost, not just the primary" do
+      primary = create(:waba, workspace:, connection_status: "connected")
+      second = create(:waba, workspace:, primary: false, connection_status: "connected")
+      # Their own decision, and nothing about a removed app changes it.
+      deliberate = create(:waba, workspace:, primary: false, waba_id: "77772", connection_status: "disconnected")
+
+      described_class.call(deauthorize)
+
+      expect(primary.reload.connection_status).to eq("connection_lost")
+      expect(second.reload).to have_attributes(connection_status: "connection_lost",
+                                               connection_error: described_class::LOST_COPY)
+      expect(deliberate.reload.connection_status).to eq("disconnected")
+    end
   end
 
   describe "a deauthorization that matches nobody" do

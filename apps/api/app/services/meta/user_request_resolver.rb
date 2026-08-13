@@ -52,6 +52,16 @@ module Meta
 
       already_lost = workspace.connection_status == "connection_lost"
       workspace.connection_lost!(LOST_COPY)
+      # Every WABA, not just the primary: the token is per WABA but the APP is
+      # one, so removing it kills every token Meta ever issued us for this
+      # customer. A second WABA left reading "connected" would keep sending into
+      # a dead credential and report the failures one message at a time.
+      #
+      # Narrow the same way the workspace check above is — a WABA the customer
+      # disconnected on purpose, or one that never connected, has nothing to lose.
+      workspace.wabas.where(primary: false, connection_status: %w[connected connecting]).each do |waba|
+        waba.connection_lost!(LOST_COPY)
+      end
       notify(workspace) unless already_lost
     end
 

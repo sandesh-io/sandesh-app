@@ -165,7 +165,7 @@ class WebhookProcessJob < ApplicationJob
     waba ||= workspace.primary_waba
 
     case field
-    when "account_update" then apply_account_update(workspace, value)
+    when "account_update" then apply_account_update(workspace, waba, value)
     when "account_review_update" then apply_account_review(workspace, waba, value, event_time)
     when "business_capability_update" then apply_business_capability(workspace, waba, value, event_time)
     when "phone_number_quality_update" then apply_quality_update(workspace, value)
@@ -291,19 +291,24 @@ class WebhookProcessJob < ApplicationJob
     CONVERSATION_CAP_TIERS[raw.to_i]
   end
 
-  def apply_account_update(workspace, value)
+  # `entry.id` named the WABA this event is about, so the status goes on that
+  # account — Connections::Status maps it to the row that owns it (the primary
+  # WABA shares the legacy workspace columns; a second WABA moves alone). Written
+  # straight to the workspace, one WABA being disabled at Meta declared the whole
+  # tenant disconnected, and the reconnect left the WABA row reading "lost".
+  def apply_account_update(workspace, waba, value)
     event = value["event"].to_s
 
     if (reason = CONNECTION_LOST_EVENTS[event])
       detail = value.dig("ban_info", "waba_ban_state").presence ||
                value.dig("disconnection_info", "reason").presence
-      workspace.connection_lost!([ reason, detail ].compact.join(" ").strip)
+      Connections::Status.lost!(workspace, [ reason, detail ].compact.join(" ").strip, waba:)
       notify(workspace, "WhatsApp disconnected", "#{reason} Reconnect in Settings to keep sending.")
       return
     end
 
-    if RECONNECTED_EVENTS.include?(event) && workspace.connection_status == "connection_lost"
-      workspace.update!(connection_status: "connected", connection_error: nil)
+    if RECONNECTED_EVENTS.include?(event) && Connections::Status.lost?(workspace, waba:)
+      Connections::Status.restored!(workspace, waba:)
       return
     end
 
