@@ -2,8 +2,9 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { ReactNode, useEffect, useState } from "react";
+import { ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 import { api, clearSession, getStoredUser, getToken } from "@/lib/api";
+import { getConnectivity, getServerConnectivity, subscribeConnectivity } from "@/lib/http";
 import { Settings } from "@/lib/types";
 import { NotificationBell } from "@/components/notification-bell";
 
@@ -100,6 +101,7 @@ export function Shell({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(false);
   const [mode, setMode] = useState<"mock" | "live" | null>(null);
   const [user, setUser] = useState<{ name: string; email: string } | null>(null);
+  const connectivity = useSyncExternalStore(subscribeConnectivity, getConnectivity, getServerConnectivity);
 
   useEffect(() => {
     if (isAdmin) return;
@@ -138,7 +140,13 @@ export function Shell({ children }: { children: ReactNode }) {
 
   if (!ready) return null;
 
-  if (isOnboarding) return <main className="mx-auto w-full max-w-6xl px-4">{children}</main>;
+  // The gate keeps the screen to itself — but only while the API answers. With
+  // the API unreachable the gate can't be passed anyway, and a bare error card
+  // on an empty page leaves no nav and no way to sign out, so the chrome comes
+  // back for the duration of the outage.
+  if (isOnboarding && connectivity === "online") {
+    return <main className="mx-auto w-full max-w-6xl px-4">{children}</main>;
+  }
 
   const isActive = (href: string) => (href === "/" ? pathname === "/" : pathname.startsWith(href));
 

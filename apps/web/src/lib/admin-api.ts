@@ -1,17 +1,13 @@
 // Thin client for the operator (cross-tenant) admin API — separate token from
 // the tenant session so an operator can stay signed into both sides at once.
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3451";
+import { request } from "./http";
+
 const TOKEN_KEY = "sandesh.admin.token";
 const USER_KEY = "sandesh.admin.user";
 
-export class ApiError extends Error {
-  status: number;
-  constructor(message: string, status: number) {
-    super(message);
-    this.status = status;
-  }
-}
+export { ApiError } from "./http";
+export type { ApiErrorCode } from "./http";
 
 export interface AdminUser {
   name: string;
@@ -41,30 +37,17 @@ export function clearAdminSession() {
 }
 
 export async function adminApi<T>(path: string, init?: RequestInit): Promise<T> {
-  let res: Response;
-  const token = getAdminToken();
-  try {
-    res = await fetch(`${API_URL}${path}`, {
-      ...init,
-      headers: {
-        "Content-Type": "application/json",
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        ...init?.headers,
-      },
-    });
-  } catch {
-    throw new ApiError("Can't reach the API — is it running on :3451? (cd apps/api && bin/dev)", 0);
-  }
-
-  if (res.status === 401 && typeof window !== "undefined" && !path.startsWith("/admin/auth/")) {
-    clearAdminSession();
-    window.location.href = "/admin/login";
-    throw new ApiError("Operator session expired — sign in again.", 401);
-  }
-
-  const json = await res.json().catch(() => ({}));
-  if (!res.ok) throw new ApiError(json.error ?? `Request failed (${res.status})`, res.status);
-  return json as T;
+  return request<T>(path, {
+    init,
+    token: getAdminToken(),
+    unauthorizedMessage: "Your operator session expired — sign in again.",
+    onUnauthorized: () => {
+      if (typeof window === "undefined") return false;
+      clearAdminSession();
+      window.location.href = "/admin/login";
+      return true;
+    },
+  });
 }
 
 // --- Shared payload shapes for the operator console -------------------------
