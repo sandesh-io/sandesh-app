@@ -25,7 +25,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ruby/setup-ruby@v1
         with:
-          ruby-version-file: apps/api/.ruby-version
+          # No ruby-version: the default reads apps/api/.ruby-version, found via
+          # working-directory below. setup-ruby has no ruby-version-file input.
           bundler-cache: true
           working-directory: apps/api
       - run: bin/rubocop --parallel --format github
@@ -40,7 +41,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ruby/setup-ruby@v1
         with:
-          ruby-version-file: apps/api/.ruby-version
+          # No ruby-version: the default reads apps/api/.ruby-version, found via
+          # working-directory below. setup-ruby has no ruby-version-file input.
           bundler-cache: true
           working-directory: apps/api
       # NOT bin/brakeman: that binstub forces --ensure-latest, which fails the
@@ -76,7 +78,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ruby/setup-ruby@v1
         with:
-          ruby-version-file: apps/api/.ruby-version
+          # No ruby-version: the default reads apps/api/.ruby-version, found via
+          # working-directory below. setup-ruby has no ruby-version-file input.
           bundler-cache: true
           working-directory: apps/api
       # NOT db:prepare: that seeds a freshly created database, and db/seeds.rb
@@ -115,7 +118,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ruby/setup-ruby@v1
         with:
-          ruby-version-file: apps/api/.ruby-version
+          # No ruby-version: the default reads apps/api/.ruby-version, found via
+          # working-directory below. setup-ruby has no ruby-version-file input.
           bundler-cache: true
           working-directory: apps/api
       # schema.rb load is what specs use; this proves the migration files
