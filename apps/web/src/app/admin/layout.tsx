@@ -11,6 +11,7 @@ import {
   getAdminToken,
   getStoredAdmin,
 } from "@/lib/admin-api";
+import { useRealPathname } from "@/lib/route-segment";
 
 type IconProps = { className?: string };
 
@@ -104,6 +105,11 @@ function crumbsFor(pathname: string): { label: string; href?: string }[] {
 
 export default function AdminLayout({ children }: { children: ReactNode }) {
   const pathname = usePathname();
+  // Section matching below only needs the prefix, which the router's pathname
+  // always gets right. The detail crumb renders the record id, and on a
+  // statically exported detail route the router's params are the placeholder
+  // "_" — so that one reads the browser URL instead.
+  const realPathname = useRealPathname();
   const router = useRouter();
   const isLogin = pathname === "/admin/login";
   const [ready, setReady] = useState(false);
@@ -152,7 +158,7 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
   if (!ready) return null;
 
   const isActive = (href: string) => (href === "/admin" ? pathname === "/admin" : pathname.startsWith(href));
-  const crumbs = crumbsFor(pathname);
+  const crumbs = crumbsFor(realPathname);
 
   function NavRow({ href, label }: { href: string; label: string }) {
     const active = isActive(href);

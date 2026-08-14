@@ -1,0 +1,20 @@
+# Cloudflare Pages rewrite rules. Files in public/ are copied verbatim into
+# out/, which is what Pages serves.
+#
+# The static export prerenders ONE placeholder page per dynamic route — ids live
+# in Postgres, so there is nothing to enumerate at build time. These rules serve
+# that page for any id, with status 200 (a rewrite, not a redirect), so the URL
+# in the address bar stays the one the user asked for. That matters beyond
+# cosmetics: InvitationMailer builds /join/<token> links that must keep
+# resolving, and the client reads the id back off the URL
+# (src/lib/route-segment.ts).
+#
+# First match wins, so concrete sibling routes come first: /campaigns/new is a
+# real page, not a campaign whose id is "new".
+
+/campaigns/new           /campaigns/new.html          200
+/campaigns/:id           /campaigns/_.html            200
+/join/:token             /join/_.html                 200
+/admin/users/:id         /admin/users/_.html          200
+/admin/workspaces/:id    /admin/workspaces/_.html     200
+/admin/templates/:id     /admin/templates/_.html      200
