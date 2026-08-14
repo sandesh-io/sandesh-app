@@ -16,6 +16,8 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
+import { describeError } from "@/lib/http";
+
 // --- Button — pill, springy ------------------------------------------------
 
 type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
@@ -144,11 +146,61 @@ export function PageSkeleton() {
 
 // --- Error state ---------------------------------------------------------
 
-export function ErrorRetry({ message, onRetry }: { message: string; onRetry: () => void }) {
+/**
+ * The one error surface. Takes either the thrown error (preferred — it carries
+ * the failure kind) or the message a page already put in state; `describeError`
+ * turns both into a heading plus a sentence, so an unreachable API reads
+ * "Unable to connect to Sandesh", not a port number and a shell command.
+ *
+ * `onRetry` may return a promise — the button stays busy until it settles, so
+ * a second failure can't be mistaken for a click that didn't register.
+ */
+export function ErrorRetry({
+  message,
+  error,
+  title,
+  onRetry,
+}: {
+  message?: string;
+  error?: unknown;
+  title?: string;
+  onRetry?: () => unknown;
+}) {
+  const [retrying, setRetrying] = useState(false);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+
+  const described = describeError(error ?? message);
+  const retry = async () => {
+    if (!onRetry || retrying) return;
+    setRetrying(true);
+    try {
+      await onRetry();
+    } finally {
+      if (alive.current) setRetrying(false);
+    }
+  };
+
+  // Sits a little below the top of the content area — a card flush against the
+  // header reads as a banner rather than as the state of the page.
   return (
-    <div className="rounded-3xl border border-danger/25 bg-danger-soft px-6 py-8 text-center" role="alert">
-      <p className="text-sm font-semibold text-danger">{message}</p>
-      <Button variant="secondary" className="mt-4" onClick={onRetry}>Try again</Button>
+    <div
+      role="alert"
+      aria-live="polite"
+      className="mx-auto mt-10 flex max-w-md flex-col items-center rounded-3xl border border-danger/25 bg-danger-soft px-6 py-10 text-center sm:mt-16"
+    >
+      <h3 className="text-lg font-bold text-ink">{title ?? described.title}</h3>
+      <p className="mt-1.5 text-sm leading-relaxed text-ink-secondary">{described.description}</p>
+      {onRetry && (
+        <Button variant="secondary" className="mt-5" onClick={retry} loading={retrying}>
+          Try again
+        </Button>
+      )}
     </div>
   );
 }
