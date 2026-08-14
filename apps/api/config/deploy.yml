@@ -146,11 +146,18 @@ env:
     # The WEB app's origin, NOT this API's host. Invite links and mailer URLs
     # are built from it, so it stays a single value — a wrong one sends users
     # to a dead host and blocks every browser call the app makes.
-    WEB_ORIGIN: https://sandesh.businessphonesystem.org
-    MAILER_HOST: sandesh.businessphonesystem.org
+    #
+    # This is the Cloudflare Pages project URL, not a custom domain:
+    # sandesh.businessphonesystem.org has no DNS record yet, and naming a host
+    # that does not resolve is what blocked every browser call from the
+    # deployed app. Move both values the day the custom domain is cut over.
+    WEB_ORIGIN: https://sandesh-app.pages.dev
+    MAILER_HOST: sandesh-app.pages.dev
     # Additional browser origins allowed through CORS (comma-separated), for
     # running apps/web locally against this deployed API. Adds nothing on its
-    # own: callers still need a valid bearer token.
+    # own: callers still need a valid bearer token. Cloudflare gives every
+    # preview build its own <hash>.sandesh-app.pages.dev host; Rack::Cors has
+    # no wildcard, so a preview only works if it is listed here by name.
     CORS_EXTRA_ORIGINS: http://localhost:3450
 
     WHATSAPP_GRAPH_VERSION: v25.0
