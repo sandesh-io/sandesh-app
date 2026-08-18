@@ -25,7 +25,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ruby/setup-ruby@v1
         with:
-          ruby-version-file: apps/api/.ruby-version
+          # No ruby-version: the default reads apps/api/.ruby-version, found via
+          # working-directory below. setup-ruby has no ruby-version-file input.
           bundler-cache: true
           working-directory: apps/api
       - run: bin/rubocop --parallel --format github
@@ -40,7 +41,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ruby/setup-ruby@v1
         with:
-          ruby-version-file: apps/api/.ruby-version
+          # No ruby-version: the default reads apps/api/.ruby-version, found via
+          # working-directory below. setup-ruby has no ruby-version-file input.
           bundler-cache: true
           working-directory: apps/api
       # NOT bin/brakeman: that binstub forces --ensure-latest, which fails the
@@ -76,7 +78,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ruby/setup-ruby@v1
         with:
-          ruby-version-file: apps/api/.ruby-version
+          # No ruby-version: the default reads apps/api/.ruby-version, found via
+          # working-directory below. setup-ruby has no ruby-version-file input.
           bundler-cache: true
           working-directory: apps/api
       # NOT db:prepare: that seeds a freshly created database, and db/seeds.rb
@@ -115,7 +118,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ruby/setup-ruby@v1
         with:
-          ruby-version-file: apps/api/.ruby-version
+          # No ruby-version: the default reads apps/api/.ruby-version, found via
+          # working-directory below. setup-ruby has no ruby-version-file input.
           bundler-cache: true
           working-directory: apps/api
       # schema.rb load is what specs use; this proves the migration files
@@ -149,13 +153,9 @@ jobs:
       # Nothing is pushed — publishing happens on the deploy workflow, not on PRs.
       - name: API image
         run: docker build -t sandesh-api:ci apps/api
-      # No --build-arg on purpose: this builds the Dockerfile's own default
-      # NEXT_PUBLIC_API_URL, which is the production value. The API base is
-      # inlined into the client bundle at build time, so pinning a different
-      # value here would pass CI and still ship a web app calling the wrong
-      # origin. Override only when an environment genuinely differs.
-      - name: Web image
-        run: docker build -t sandesh-web:ci apps/web
+      # No web image: the web app is a static export (apps/web/next.config.ts)
+      # served by Cloudflare Pages, so there is no container to build. The `web`
+      # job above is what proves it still compiles.
 
   ci:
     name: CI

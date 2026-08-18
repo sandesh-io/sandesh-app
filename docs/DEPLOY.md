@@ -56,9 +56,13 @@ The web app points at the API with an absolute base URL:
 NEXT_PUBLIC_API_URL=https://api-sandesh.businessphonesystem.org/api
 ```
 
-That value is **inlined into the client bundle at build time** (it is the
-`ARG` default in `apps/web/Dockerfile`), so setting it as a runtime variable on
-the edge host does nothing — changing the API hostname requires a web rebuild.
+That value is **inlined into the client bundle at build time** (a static export
+has no server left to read an environment variable), so it is set in the
+Cloudflare Pages project's build environment and nowhere else — a runtime
+variable on the edge host does nothing, and changing the API hostname requires a
+web rebuild. `apps/web/next.config.ts` fails the Pages build outright when it is
+unset, because the fallback in `src/lib/http.ts` is `http://localhost:3451` and
+a site built against that is broken for everyone while looking fine in CI.
 
 **No TLS on the box.** `ssl: false`: the Cloudflare edge terminates HTTPS and
 the tunnel delivers plain HTTP to `kamal-proxy`'s port 80. (Let's Encrypt could
@@ -198,9 +202,9 @@ where each one lives:
 | Value | Where | Set to |
 |---|---|---|
 | API host | `proxy.hosts`, `apps/api/config/deploy.yml` | `api-sandesh.businessphonesystem.org` |
-| Web origin (invite/mailer links + CORS) | `WEB_ORIGIN` / `MAILER_HOST`, same file | `sandesh.businessphonesystem.org` |
+| Web origin (invite/mailer links + CORS) | `WEB_ORIGIN` / `MAILER_HOST`, same file | `sandesh-app.pages.dev` |
 | Extra CORS origins | `CORS_EXTRA_ORIGINS`, same file | `http://localhost:3450` |
-| API base URL for the browser | `ARG NEXT_PUBLIC_API_URL`, `apps/web/Dockerfile` | `https://api-sandesh.businessphonesystem.org/api` |
+| API base URL for the browser | `NEXT_PUBLIC_API_URL`, Cloudflare Pages build env | `https://api-sandesh.businessphonesystem.org/api` |
 
 The registry username is the `sandesh-io` GitHub org. It matters only for
 manual deploys, where the GHCR PAT (scope: `write:packages`) belongs to that

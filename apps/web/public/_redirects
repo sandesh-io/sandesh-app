@@ -1,0 +1,33 @@
+# Cloudflare Pages rewrite rules. Files in public/ are copied verbatim into
+# out/, which is what Pages serves.
+#
+# The static export prerenders ONE placeholder page per dynamic route — ids live
+# in Postgres, so there is nothing to enumerate at build time. These rules serve
+# that page for any id, with status 200 (a rewrite, not a redirect), so the URL
+# in the address bar stays the one the user asked for. That matters beyond
+# cosmetics: InvitationMailer builds /join/<token> links that must keep
+# resolving, and the client reads the id back off the URL
+# (src/lib/route-segment.ts).
+#
+# DESTINATIONS ARE EXTENSIONLESS ON PURPOSE. Pages canonicalises /foo.html to
+# /foo with a 308, so a rule pointing at the built .html file bounces the
+# browser to the clean path — which matches the same rule again, and the request
+# never terminates. Live proof, before this fix:
+#
+#   GET /campaigns/123  -> 308 location: /campaigns/_
+#   GET /campaigns/_    -> 308 location: /campaigns/_     (ERR_TOO_MANY_REDIRECTS)
+#
+# /campaigns/_ resolves to out/campaigns/_.html the same way every other clean
+# URL does, so naming the file is unnecessary as well as fatal.
+#
+# First match wins, so concrete sibling routes come first: /campaigns/new is a
+# real page, not a campaign whose id is "new". Its rule rewrites to itself,
+# which reads odd but is what keeps the /campaigns/:id rule below from
+# swallowing it.
+
+/campaigns/new           /campaigns/new          200
+/campaigns/:id           /campaigns/_            200
+/join/:token             /join/_                 200
+/admin/users/:id         /admin/users/_          200
+/admin/workspaces/:id    /admin/workspaces/_     200
+/admin/templates/:id     /admin/templates/_      200
