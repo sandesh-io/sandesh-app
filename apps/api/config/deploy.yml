@@ -161,7 +161,7 @@ env:
     CORS_EXTRA_ORIGINS: http://localhost:3450
 
     WHATSAPP_GRAPH_VERSION: v25.0
-    # META_APP_ID: ""          # Embedded Signup; the secret is below
+    META_APP_ID: "4453413618263005"          # Embedded Signup; the secret is below
     # SMTP_ADDRESS: ""
     # SMTP_PORT: "587"
     # SMTP_DOMAIN: ""
