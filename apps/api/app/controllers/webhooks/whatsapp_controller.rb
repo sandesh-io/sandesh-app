@@ -30,22 +30,34 @@ module Webhooks
 
     # Inbound events mutate consent records (STOP → opt-out), so authenticity is
     # not optional where it counts:
-    # - App secret configured → the signature must verify. Never log body or secret.
+    # - App secret configured → the signature must verify against one of them
+    #   (Meta::Graph.app_secrets). Never log body or secret.
     # - No secret in production → fail closed. A live deployment accepting
     #   unsigned webhooks would let anyone forge opt-outs.
     # - No secret in dev/test → allow, warn once (mock demos have no Meta app).
+    #
+    # A mismatch is logged, not silent. Meta gives no feedback on a rejected
+    # delivery beyond retrying, so a wrong secret looks exactly like Meta having
+    # stopped sending: receipts quietly stop applying and nothing says why.
     def signature_ok?
-      secret = ENV["WHATSAPP_APP_SECRET"].presence
+      secrets = Meta::Graph.app_secrets
 
-      if secret
-        Whatsapp::Signature.valid?(request.raw_post, request.headers[Whatsapp::Signature::HEADER], secret)
+      if secrets.any?
+        ok = Whatsapp::Signature.valid?(request.raw_post, request.headers[Whatsapp::Signature::HEADER], secrets)
+        unless ok
+          Rails.logger.warn(
+            "Rejected webhook: X-Hub-Signature-256 #{request.headers[Whatsapp::Signature::HEADER].present? ? 'did not match any of the ' + secrets.size.to_s + ' configured app secret(s)' : 'header missing'}. " \
+            "If Meta is delivering, the WABA's webhook subscription belongs to a Meta app whose secret is not configured here."
+          )
+        end
+        ok
       elsif Rails.env.production?
-        Rails.logger.error("Rejected webhook: WHATSAPP_APP_SECRET is not set — unsigned webhooks are not accepted in production.")
+        Rails.logger.error("Rejected webhook: no Meta app secret is set (META_APP_SECRET / WHATSAPP_APP_SECRET) — unsigned webhooks are not accepted in production.")
         false
       else
         unless self.class.warned_unsigned
           self.class.warned_unsigned = true
-          Rails.logger.warn("WHATSAPP_APP_SECRET not set — webhook signatures are NOT verified (dev/test only).")
+          Rails.logger.warn("No Meta app secret set — webhook signatures are NOT verified (dev/test only).")
         end
         true
       end

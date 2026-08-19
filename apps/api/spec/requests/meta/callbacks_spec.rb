@@ -41,6 +41,27 @@ RSpec.describe "Meta app lifecycle callbacks" do
       expect(MetaUserRequest.count).to eq(0)
     end
 
+    # These callbacks belong to the app the person installed, which need not be
+    # the app the WABA's webhook subscription sits on. Reading one env name only
+    # meant whichever half lost the coin toss failed closed on real traffic.
+    it "verifies against META_APP_SECRET as well as WHATSAPP_APP_SECRET" do
+      with_env("META_APP_SECRET" => secret, "WHATSAPP_APP_SECRET" => "another-app-secret") do
+        post "/meta/deauthorize", params: { signed_request: signed_request(payload, secret) }
+      end
+
+      expect(response).to have_http_status(:ok)
+      expect(MetaUserRequest.sole.meta_user_id).to eq("1234567890")
+    end
+
+    it "still refuses a secret configured under neither name" do
+      with_env("META_APP_SECRET" => secret, "WHATSAPP_APP_SECRET" => "another-app-secret") do
+        post "/meta/deauthorize", params: { signed_request: signed_request(payload, "attacker-secret") }
+      end
+
+      expect(response).to have_http_status(:bad_request)
+      expect(MetaUserRequest.count).to eq(0)
+    end
+
     # Fails closed with no secret, unlike the WhatsApp webhook: only Meta ever
     # calls this, so an unverifiable request is by definition not from Meta.
     it "refuses everything when no app secret is configured, in every environment" do

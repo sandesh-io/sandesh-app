@@ -65,8 +65,13 @@ module Meta
 
     private
 
+    # Every configured app secret, not just one env name: which app signs this
+    # callback follows the app the person actually installed, and that can differ
+    # from the app the WhatsApp webhook subscription sits on (Meta::Graph.app_secrets).
+    # Still fails closed — no secrets configured means the list is empty and
+    # nothing verifies.
     def verified_payload
-      Meta::SignedRequest.parse(params[:signed_request], ENV["WHATSAPP_APP_SECRET"].presence)
+      Meta::Graph.app_secrets.lazy.filter_map { |secret| Meta::SignedRequest.parse(params[:signed_request], secret) }.first
     end
 
     # Escape every interpolation: the not-found branch is reached with an

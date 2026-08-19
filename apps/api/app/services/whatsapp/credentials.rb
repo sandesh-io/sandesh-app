@@ -32,10 +32,11 @@ module Whatsapp
         phone_number_id: resolve_phone_number_id(workspace, phone_number, env),
         waba_id: resolve_waba_id(workspace, waba, env),
         # App-level, not tenant-level, so both stay ungated: the app secret
-        # verifies webhook signatures for Sandesh's single Meta app, and the
-        # Graph version is the same wire format for every tenant. Neither is a
-        # credential a customer could own.
-        app_secret: ENV["WHATSAPP_APP_SECRET"].presence,
+        # belongs to Sandesh's Meta app, and the Graph version is the same wire
+        # format for every tenant. Neither is a credential a customer could own.
+        # One secret, for spending — signature VERIFICATION must go through
+        # Meta::Graph.app_secrets, which accepts every configured app.
+        app_secret: Meta::Graph.app_secret,
         graph_version: ENV.fetch("WHATSAPP_GRAPH_VERSION", "v25.0")
       )
     end
