@@ -17,11 +17,29 @@ module Meta
     end
 
     class << self
-      # Sandesh's own Meta app. The app secret is shared with webhook signature
-      # verification (Whatsapp::Credentials#app_secret) — one app, one secret.
+      # Sandesh's own Meta app.
       def app_id = ENV["META_APP_ID"].presence
-      def app_secret = ENV["META_APP_SECRET"].presence || ENV["WHATSAPP_APP_SECRET"].presence
       def version = ENV.fetch("WHATSAPP_GRAPH_VERSION", DEFAULT_VERSION)
+
+      # Every app secret configured, in preference order, deduped. Steady state
+      # is one Meta app and therefore one value — both env names pointing at the
+      # same secret.
+      #
+      # It is a list because the two things a secret is used for can live on
+      # DIFFERENT apps while a migration between apps is in flight: outbound
+      # Graph calls and the Embedded Signup signed_request use the app whose id
+      # is in META_APP_ID, but the WhatsApp webhook is signed by whichever app
+      # holds the WABA's `subscribed_apps` subscription. Verifying against one
+      # secret only means the other half silently rejects everything — a 403 per
+      # event, no error, nothing in the DB. Verification tries them all; anything
+      # that spends a secret (token exchange, app token) still uses exactly one.
+      def app_secrets
+        [ ENV["META_APP_SECRET"].presence, ENV["WHATSAPP_APP_SECRET"].presence ].compact.uniq
+      end
+
+      # The secret belonging to META_APP_ID — the one to SPEND. Never use this
+      # to verify an inbound signature; use app_secrets.
+      def app_secret = app_secrets.first
 
       # Embedded Signup needs BOTH halves: the app id goes to the browser, the
       # secret never leaves the server. Missing either means the real flow

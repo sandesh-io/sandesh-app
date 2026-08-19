@@ -139,9 +139,22 @@ webhook. The endpoint is `POST /webhooks/whatsapp` on the API (`:3451`).
 4. Under **Webhook fields**, subscribe to **messages** and
    **message_template_status_update**.
 
-Signatures: with `WHATSAPP_APP_SECRET` set, every delivery is verified against
-`X-Hub-Signature-256` and forgeries are rejected. In production the secret is
+Signatures: with an app secret set, every delivery is verified against
+`X-Hub-Signature-256` and forgeries are rejected. In production a secret is
 **required** — unsigned webhooks are refused outright.
+
+**The app that signs is the app that is subscribed.** Meta HMACs each delivery
+with the app secret of whichever app holds the WABA's `subscribed_apps`
+subscription — which need not be the app in `META_APP_ID`. If those diverge,
+every delivery 403s: Meta reports nothing, receipts silently stop applying, and
+the connection still reads "connected". Verification therefore accepts **any**
+configured app secret (`META_APP_SECRET` and `WHATSAPP_APP_SECRET`, deduped), so
+a migration between apps can hold both. Check and move the subscription with:
+
+```bash
+bin/rails whatsapp:webhooks:status[<waba-id>]      # which app is subscribed
+bin/rails whatsapp:webhooks:subscribe[<waba-id>]   # subscribe the app that issued this WABA's token
+```
 
 Window reset on connect: pointing the workspace at a different phone number ID
 (test number → real number, or first go-live from demo mode) clears every open
@@ -217,8 +230,9 @@ silent loss into a failed deploy — but only after the keys are already wrong.
 |---|---|
 | Settings still shows Mock after filling `.env` | API not restarted, or Demo mode pinned on, or token+phone-number-id not both set, or (production) `WHATSAPP_ENV_WORKSPACE_ID` unset / pointing at a different workspace |
 | Test connection: "token expired/invalid" | Temporary token lapsed — generate a new one (or mint a System User token) |
-| Webhook verify fails in Meta dashboard | `WHATSAPP_VERIFY_TOKEN` mismatch, or tunnel not reaching `:3451` |
-| Inbound replies never appear | Webhook not subscribed to **messages**, or signature rejected (check `WHATSAPP_APP_SECRET` matches the app) |
+| Everything worked, then died at a round hour | The token was the 24h temporary one from **WhatsApp → API Setup** (Graph error 190, subcode 463). Mint a System User token and install it: `WHATSAPP_ACCESS_TOKEN=... bin/rails whatsapp:tokens:set[<waba-id>]`. Audit all of them with `bin/rails whatsapp:tokens:check` |
+| Webhook verify fails in Meta dashboard | `WHATSAPP_VERIFY_TOKEN` mismatch, or tunnel not reaching `:3451`. Note the handshake uses the verify token only — it can pass while every POST is rejected on signature |
+| Inbound replies never appear | Webhook not subscribed to **messages**, or signature rejected. Logs say `Rejected webhook: X-Hub-Signature-256 did not match…` — the subscribed app's secret is not configured here (see §4) |
 | Campaign fails "template … out of sync" | Template edited/removed on Meta's side — press **Sync from Meta** |
 | Sends fail with per-user marketing limit | Meta caps marketing messages a person receives per day across all businesses — not retryable, try a different recipient |
 | Campaign 422 "connection is incomplete" | One of token / phone number ID is missing — finish Settings or enable Demo mode |

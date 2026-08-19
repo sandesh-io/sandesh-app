@@ -2,10 +2,15 @@
 # as a fallback — so a developer's `.env` (loaded by dotenv in test) could flip
 # every test workspace live. Scrub once; specs that need env credentials opt in
 # via `with_env`.
+#
+# META_APP_* are in the list for the same reason, one layer up: signature
+# verification accepts any configured app secret (Meta::Graph.app_secrets), so a
+# developer's real META_APP_SECRET would silently take the "a secret IS
+# configured" branch in specs written to exercise the unconfigured one.
 WHATSAPP_ENV_KEYS = %w[
   WHATSAPP_ACCESS_TOKEN WHATSAPP_TOKEN WHATSAPP_PHONE_NUMBER_ID
   WHATSAPP_WABA_ID WHATSAPP_APP_SECRET WHATSAPP_VERIFY_TOKEN
-  WHATSAPP_ENV_WORKSPACE_ID
+  WHATSAPP_ENV_WORKSPACE_ID META_APP_ID META_APP_SECRET
 ].freeze
 
 WHATSAPP_ENV_KEYS.each { |k| ENV.delete(k) }
