@@ -97,6 +97,9 @@ export function Shell({ children }: { children: ReactNode }) {
   // The operator console (/admin) ships its own chrome + auth — stay out of its way.
   const isAdmin = pathname.startsWith("/admin");
   const isPublic = PUBLIC_PATHS.includes(pathname) || pathname.startsWith("/join/");
+  // /login and /signup only — a signed-in user following an invite link still
+  // needs to see /join/:token to accept it.
+  const isAuthPath = PUBLIC_PATHS.includes(pathname);
   const isOnboarding = pathname === ONBOARDING_PATH;
   const [ready, setReady] = useState(false);
   const [mode, setMode] = useState<"mock" | "live" | null>(null);
@@ -106,6 +109,12 @@ export function Shell({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (isAdmin) return;
     if (isPublic) {
+      // Already signed in? The auth screens have nothing left to offer, and
+      // submitting them would only mint a second token over the live one.
+      if (isAuthPath && getToken()) {
+        router.replace("/");
+        return;
+      }
       setReady(true);
       return;
     }
@@ -125,7 +134,7 @@ export function Shell({ children }: { children: ReactNode }) {
         if (s.needs_onboarding && !isOnboarding) router.replace(ONBOARDING_PATH);
       })
       .catch(() => setMode(null));
-  }, [isAdmin, isPublic, isOnboarding, pathname, router]);
+  }, [isAdmin, isPublic, isAuthPath, isOnboarding, pathname, router]);
 
   function signOut() {
     clearSession();
@@ -134,11 +143,13 @@ export function Shell({ children }: { children: ReactNode }) {
 
   if (isAdmin) return <>{children}</>;
 
+  // Nothing renders until the effect has decided — otherwise a signed-in user
+  // sees the sign-in form flash before the redirect lands.
+  if (!ready) return null;
+
   if (isPublic) {
     return <main className="min-h-screen px-4">{children}</main>;
   }
-
-  if (!ready) return null;
 
   // The gate keeps the screen to itself — but only while the API answers. With
   // the API unreachable the gate can't be passed anyway, and a bare error card
