@@ -119,6 +119,11 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (isLogin) {
+      // Signed-in operators skip the form — same rule as the tenant shell.
+      if (getAdminToken()) {
+        router.replace("/admin");
+        return;
+      }
       setReady(true);
       return;
     }
@@ -151,11 +156,11 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
     router.replace("/admin/login");
   }
 
+  if (!ready) return null;
+
   if (isLogin) {
     return <main className="min-h-screen px-4">{children}</main>;
   }
-
-  if (!ready) return null;
 
   const isActive = (href: string) => (href === "/admin" ? pathname === "/admin" : pathname.startsWith(href));
   const crumbs = crumbsFor(realPathname);
