@@ -36,6 +36,25 @@ namespace :whatsapp do
     end
   end
 
+  # Every webhook field WebhookProcessJob can act on. Derived from the job's own
+  # constants rather than restated here: a field added to the job and not to the
+  # Meta app is a handler Meta never calls.
+  def required_webhook_fields
+    [ "messages" ] + WebhookProcessJob::ACCOUNT_FIELDS + WebhookProcessJob::TEMPLATE_FIELDS
+  end
+
+  # The version to LIST subscriptions at — deliberately not Meta::Graph.version.
+  # /{app-id}/subscriptions returns only the webhook fields that existed in the
+  # version you ask at. Asked at the send version (v25.0) it omits every field
+  # Meta introduced later, and this task then reports a correctly ticked field
+  # as MISSING: business_capability_update and template_category_update are both
+  # v26.0 and vanish from a v25.0 read. Bump when a newer field joins
+  # WebhookProcessJob.
+  def subscription_read_version
+    newest = [ Meta::Graph.version, "v26.0" ].max_by { |v| v.delete_prefix("v").split(".").map(&:to_i) }
+    newest
+  end
+
   namespace :tokens do
     desc "Probe every real WABA's stored token against Meta and print the verdict"
     task check: :environment do
@@ -110,6 +129,41 @@ namespace :whatsapp do
         app = entry["whatsapp_business_api_data"] || {}
         current = app["id"].to_s == Meta::Graph.app_id.to_s ? "  <- META_APP_ID" : ""
         puts "app_id=#{app['id']} name=#{app['name']}#{current}"
+      end
+    end
+
+    # Which FIELDS the app asks Meta to deliver. Separate question from
+    # `status`, and the one that fails silently: a WABA can be correctly
+    # subscribed to an app that is itself subscribed to nothing useful. Meta
+    # sends no error for an unticked field — it just never calls. That is how a
+    # submitted template stays `pending` while Meta shows it APPROVED.
+    desc "Show which webhook fields this Meta app is subscribed to: rake whatsapp:webhooks:fields"
+    task fields: :environment do
+      abort "META_APP_ID / app secret not configured — nothing to read." unless Meta::Graph.configured?
+
+      res = Meta::Graph.get("#{Meta::Graph.app_id}/subscriptions", {},
+                            token: Meta::Graph.app_token, version: subscription_read_version)
+      abort "Meta refused the read: #{res.error}" unless res.ok?
+
+      entry = Array(res.body["data"]).find { |sub| sub["object"].to_s == "whatsapp_business_account" }
+      if entry.nil?
+        abort "App #{Meta::Graph.app_id} has no whatsapp_business_account webhook subscription at all — " \
+              "set the callback URL in App Dashboard -> WhatsApp -> Configuration first."
+      end
+
+      subscribed = Array(entry["fields"]).map { |f| f["name"].to_s }.sort
+      puts "app_id=#{Meta::Graph.app_id} callback_url=#{entry['callback_url']} active=#{entry['active']} read_at=#{subscription_read_version}"
+      puts "subscribed: #{subscribed.join(', ').presence || '(none)'}"
+
+      missing = required_webhook_fields - subscribed
+      if missing.empty?
+        puts "OK — every field Sandesh processes is subscribed."
+      else
+        puts "MISSING: #{missing.join(', ')}"
+        puts "Tick them in App Dashboard -> WhatsApp -> Configuration -> Webhook fields. " \
+             "Meta delivers nothing for an unticked field and reports no error, so whatever depends on it " \
+             "silently stops: without message_template_status_update a submitted template stays 'pending' " \
+             "here even after Meta approves it (TemplateStatusReconcileJob is the fallback, not the fix)."
       end
     end
 
