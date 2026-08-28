@@ -43,6 +43,17 @@ Rails.application.configure do
         cron: "17 4 * * *",
         class: "ConnectionHealthJob",
         description: "Check every connected workspace's WhatsApp token still works"
+      },
+      # Safety net for template verdicts. The primary signal is the
+      # message_template_status_update webhook, but that field has to be ticked
+      # in the Meta app's webhook config; unticked, an approved template sits at
+      # `pending` here forever and no campaign can select it. Quarter-hourly
+      # costs one Graph call per workspace that is actually waiting, and nothing
+      # at all when nobody is.
+      template_status_reconcile: {
+        cron: "*/15 * * * *",
+        class: "TemplateStatusReconcileJob",
+        description: "Re-read pending templates from Meta in case the status webhook never arrives"
       }
     }
   }
