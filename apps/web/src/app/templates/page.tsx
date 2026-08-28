@@ -264,7 +264,15 @@ function Builder({ draft, setDraft, businessName, onClose, onSaved }: {
     && !draft.buttons.some((b) => b.type === "quick_reply" && /stop|unsubscribe/i.test(b.text));
   const missingSamples = draft.sample_values.some((s) => !s.trim());
   const overLimit = draft.body.length > LIMITS.body || draft.footer_text.length > LIMITS.footer || draft.header_text.length > LIMITS.header;
-  const canSubmit = Boolean(draft.name.trim() && draft.body.trim()) && !missingSamples && !overLimit;
+  // Meta writes every word of an authentication template and takes exactly one
+  // thing from us: the passcode, as {{1}}. Without it the template is approved
+  // and unsendable, so the API refuses it — say so here rather than there.
+  const isAuth = draft.category === "AUTHENTICATION";
+  const missingCodeSlot = isAuth && !/\{\{1\}\}/.test(draft.body);
+  // Media headers need the sample file uploaded through Meta's resumable upload
+  // API, which Sandesh does not do yet — the API records the same refusal.
+  const mediaHeader = ["image", "video", "document"].includes(draft.header_type);
+  const canSubmit = Boolean(draft.name.trim() && draft.body.trim()) && !missingSamples && !overLimit && !missingCodeSlot && !mediaHeader;
 
   async function submit() {
     setError(null);
@@ -383,12 +391,15 @@ function Builder({ draft, setDraft, businessName, onClose, onSaved }: {
           </Card>
 
           {/* Guardrails */}
-          {(needsOptOut || missingSamples) && (
+          {(needsOptOut || missingSamples || missingCodeSlot || mediaHeader || isAuth) && (
             <div className="rounded-2xl border border-warning/30 bg-warning-soft px-4 py-3">
               <p className="readout text-warning">Before you submit</p>
               <ul className="mt-1.5 space-y-1 text-sm text-ink-secondary">
                 {needsOptOut && <li>· Marketing templates need an opt-out — add “Reply STOP to opt out” to the footer, or a Stop reply button</li>}
                 {missingSamples && <li>· Every variable needs a sample value — Meta rejects templates without examples</li>}
+                {missingCodeSlot && <li>· Authentication templates need the passcode as {"{{1}}"} in the body — e.g. “{"{{1}}"} is your verification code”</li>}
+                {isAuth && !missingCodeSlot && <li>· WhatsApp writes the wording of authentication templates itself — your header, footer and buttons aren’t sent, and recipients get a Copy code button</li>}
+                {mediaHeader && <li>· Image, video and document headers have to be created in WhatsApp Manager, then pulled in with “Sync from Meta” — the sample file can’t be uploaded from here yet</li>}
               </ul>
             </div>
           )}

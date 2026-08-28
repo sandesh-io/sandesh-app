@@ -47,4 +47,35 @@ RSpec.describe Whatsapp::Templates::Payload do
     body = described_class.build(template)[:components].find { |c| c[:type] == "BODY" }
     expect(body).not_to have_key(:example)
   end
+
+  # Meta refuses custom text anywhere in an AUTHENTICATION template and writes
+  # the copy itself. Before this the generic builder sent the local body as a
+  # BODY text component and Meta 400'd the submission — the template could
+  # never be approved, whatever the business verification status.
+  describe "authentication templates" do
+    let(:template) { create(:message_template, :authentication, workspace:, name: "login_code") }
+
+    it "sends Meta's fixed shape, not the customer's copy" do
+      payload = described_class.build(template)
+
+      expect(payload).to include(name: "login_code", category: "AUTHENTICATION")
+      expect(payload[:components]).to eq([
+        { type: "BODY", add_security_recommendation: true },
+        { type: "FOOTER", code_expiration_minutes: 10 },
+        { type: "BUTTONS", buttons: [ { type: "OTP", otp_type: "COPY_CODE", text: "Copy code" } ] }
+      ])
+    end
+
+    it "sets a send TTL so a late passcode is dropped rather than delivered" do
+      expect(described_class.build(template)[:message_send_ttl_seconds]).to eq(600)
+    end
+
+    it "never leaks local header, footer or button copy into the payload" do
+      template.update!(header_type: "text", header_text: "Ignore me", footer_text: "Ignore me too",
+                       buttons: [ { "type" => "url", "text" => "Open", "url" => "https://example.com" } ])
+
+      json = described_class.build(template).to_json
+      expect(json).not_to include("Ignore me", "example.com")
+    end
+  end
 end
