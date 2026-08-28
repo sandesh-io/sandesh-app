@@ -7,6 +7,8 @@ module V1
       "Meta re-categorised this template as marketing, and marketing messages must carry an unsubscribe. " \
       "Edit it in WhatsApp Manager (it will need re-approval), then re-sync your templates.".freeze
 
+    NOT_A_DRAFT = "Only a draft campaign can be edited, launched or deleted.".freeze
+
     def index
       render json: current_workspace.campaigns.order(created_at: :desc).map { |c| serialize(c) }
     end
@@ -34,44 +36,75 @@ module V1
       }
     end
 
+    # POST /v1/campaigns — launches immediately (or schedules), unless
+    # `draft: true`, which saves the work and sends nothing.
     def create
       campaign = build_campaign
 
-      if current_workspace.connection_incomplete?
-        return render json: { error: "Your WhatsApp connection is incomplete — finish adding credentials in Settings (or switch on demo mode) before sending. Sends would otherwise be simulated while looking real." },
-                      status: :unprocessable_entity
-      end
-      if campaign.message_template.nil?
-        return render json: { error: "Pick a template." }, status: :unprocessable_entity
-      end
-      if campaign.message_template.status != "approved"
-        return render json: { error: "Message template must be approved by Meta before sending" }, status: :unprocessable_entity
-      end
-      if campaign.message_template.blocked?
-        return render json: { error: "This template has been blocked by the platform." }, status: :unprocessable_entity
-      end
-      if campaign.message_template.missing_marketing_opt_out?
-        return render json: { error: MARKETING_OPT_OUT_ERROR }, status: :unprocessable_entity
-      end
-      if campaign.audience.none?
-        return render json: { error: "No opted-in contacts match this audience." }, status: :unprocessable_entity
-      end
-      if (missing = missing_variables(campaign)).any?
-        return render json: { error: "Fill in template variable#{'s' if missing.many?} #{missing.join(', ')} — Meta rejects empty parameters." },
-                      status: :unprocessable_entity
+      if draft_requested?
+        campaign.status = "draft"
+        return render json: { error: "Pick a template." }, status: :unprocessable_entity if campaign.message_template.nil?
+
+        campaign.save!
+        return render json: serialize(campaign), status: :created
       end
 
-      scheduled = parse_time(params[:scheduled_at])
-      campaign.estimated_cost_cents = campaign.estimate_cost_cents
-      if scheduled&.future?
-        campaign.status = "scheduled"
-        campaign.scheduled_at = scheduled
-        campaign.save!
-      else
-        campaign.save!
-        CampaignDispatchJob.perform_later(campaign.id)
+      if (blocker = send_blocker(campaign))
+        return render json: { error: blocker }, status: :unprocessable_entity
       end
+
+      launch_now(campaign)
       render json: serialize(campaign), status: :created
+    end
+
+    # PATCH /v1/campaigns/:id — drafts only. Everything past draft has either
+    # left for Meta or is a record of what did, and neither is editable.
+    def update
+      campaign = current_workspace.campaigns.find(params[:id])
+      return conflict(NOT_A_DRAFT) unless campaign.draft?
+
+      campaign.assign_attributes(campaign_params)
+      if params.key?(:message_template_id)
+        template = current_workspace.message_templates.find_by(id: params[:message_template_id])
+        return conflict("Pick a template.") if template.nil?
+
+        campaign.message_template = template
+      end
+      campaign.save!
+      render json: serialize(campaign)
+    end
+
+    # POST /v1/campaigns/:id/launch — send (or schedule) a saved draft. Every
+    # guard from #create runs here too: a draft can sit for weeks while its
+    # template gets paused, its audience opts out, or the connection lapses.
+    def launch
+      campaign = current_workspace.campaigns.find(params[:id])
+
+      # Lock for the same reason #resume does: two clicks land two dispatch
+      # jobs, both read a launchable status, and both fan out. CampaignSendJob
+      # is idempotent per (campaign, contact) so nobody gets messaged twice
+      # either way — this keeps the campaign's own counters honest.
+      campaign.with_lock do
+        return conflict(NOT_A_DRAFT) unless campaign.draft?
+        if (blocker = send_blocker(campaign))
+          return render json: { error: blocker }, status: :unprocessable_entity
+        end
+
+        launch_now(campaign)
+      end
+
+      render json: serialize(campaign)
+    end
+
+    # DELETE /v1/campaigns/:id — drafts only. A campaign that sent anything is
+    # the record that it sent it; consent evidence and delivery history both
+    # hang off it.
+    def destroy
+      campaign = current_workspace.campaigns.find(params[:id])
+      return conflict(NOT_A_DRAFT) unless campaign.draft?
+
+      campaign.destroy!
+      head :no_content
     end
 
     # POST /v1/campaigns/:id/pause — stop sending further messages (already-sent stay).
@@ -149,6 +182,51 @@ module V1
     end
 
     private
+
+    # Everything that must be true for a blast to leave. Shared by #create and
+    # #launch so a draft launched a fortnight later meets the same bar as one
+    # sent from the wizard.
+    def send_blocker(campaign)
+      if current_workspace.connection_incomplete?
+        return "Your WhatsApp connection is incomplete — finish adding credentials in Settings (or switch on demo mode) before sending. Sends would otherwise be simulated while looking real."
+      end
+
+      template = campaign.message_template
+      return "Pick a template." if template.nil?
+      return "Message template must be approved by Meta before sending" if template.status != "approved"
+      return "This template has been blocked by the platform." if template.blocked?
+      return MARKETING_OPT_OUT_ERROR if template.missing_marketing_opt_out?
+      return "No opted-in contacts match this audience." if campaign.audience.none?
+
+      if (missing = missing_variables(campaign)).any?
+        return "Fill in template variable#{'s' if missing.many?} #{missing.join(', ')} — Meta rejects empty parameters."
+      end
+
+      nil
+    end
+
+    # Cost is priced at launch, never carried from the draft: the audience it
+    # was estimated against may have grown, shrunk or opted out since.
+    def launch_now(campaign)
+      scheduled = parse_time(params[:scheduled_at])
+      campaign.estimated_cost_cents = campaign.estimate_cost_cents
+
+      if scheduled&.future?
+        campaign.status = "scheduled"
+        campaign.scheduled_at = scheduled
+        campaign.save!
+      else
+        # Status stays "draft" — Campaigns::Dispatcher owns the flip to
+        # "sending", and it only accepts a launchable (draft/scheduled) row.
+        campaign.scheduled_at = nil
+        campaign.save!
+        CampaignDispatchJob.perform_later(campaign.id)
+      end
+    end
+
+    def draft_requested?
+      ActiveModel::Type::Boolean.new.cast(params[:draft]).present?
+    end
 
     def build_campaign
       campaign = current_workspace.campaigns.new(campaign_params)
