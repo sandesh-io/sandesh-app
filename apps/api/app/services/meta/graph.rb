@@ -50,13 +50,19 @@ module Meta
       # than a user (debug_token). Never send this to the browser.
       def app_token = "#{app_id}|#{app_secret}"
 
-      def get(path, params = {}, token: nil) = new(token:).get(path, params)
-      def post(path, params = {}, token: nil) = new(token:).post(path, params)
-      def delete(path, params = {}, token: nil) = new(token:).delete(path, params)
+      # `version:` overrides the app-wide Graph version for ONE call. Only worth
+      # reaching for when the endpoint's answer is itself version-scoped —
+      # /{app-id}/subscriptions returns only the webhook fields that existed in
+      # the version you ask at, so reading it at the send version hides every
+      # field Meta introduced since.
+      def get(path, params = {}, token: nil, version: nil) = new(token:, version:).get(path, params)
+      def post(path, params = {}, token: nil, version: nil) = new(token:, version:).post(path, params)
+      def delete(path, params = {}, token: nil, version: nil) = new(token:, version:).delete(path, params)
     end
 
-    def initialize(token: nil)
+    def initialize(token: nil, version: nil)
       @token = token
+      @version = version
     end
 
     def get(path, params = {})
@@ -83,7 +89,7 @@ module Meta
 
     private
 
-    def build_uri(path) = URI("https://graph.facebook.com/#{self.class.version}/#{path.delete_prefix('/')}")
+    def build_uri(path) = URI("https://graph.facebook.com/#{@version || self.class.version}/#{path.delete_prefix('/')}")
 
     def request(req, uri)
       req["Authorization"] = "Bearer #{@token}" if @token

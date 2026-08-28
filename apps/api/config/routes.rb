@@ -57,7 +57,7 @@ Rails.application.routes.draw do
         patch :opt_out
       end
     end
-    resources :message_templates, only: %i[index create] do
+    resources :message_templates, only: %i[index create destroy] do
       collection do
         get :library
         post :sync
@@ -67,9 +67,10 @@ Rails.application.routes.draw do
         post :resubmit
       end
     end
-    resources :campaigns, only: %i[index show create] do
+    resources :campaigns, only: %i[index show create update destroy] do
       collection { post :estimate }
       member do
+        post :launch
         post :pause
         post :resume
         post :cancel

@@ -45,17 +45,11 @@ module Whatsapp
     # or a dynamic URL button fails with 132000 unless every parameter slot is
     # filled, not just the body's.
     def send_template(contact:, template:, values:)
-      components = []
-
-      if template.header_type == "text" && template.header_text.to_s.match?(/\{\{\d\}\}/)
-        components << { type: "header", parameters: header_parameters(template, values, contact) }
+      components = if template.authentication?
+        authentication_components(template, values, contact)
+      else
+        standard_components(template, values, contact)
       end
-
-      if template.variable_count.positive?
-        components << { type: "body", parameters: body_parameters(template, values, contact) }
-      end
-
-      components += button_parameters(template, values, contact)
 
       post(
         "#{@credentials.phone_number_id}/messages",
@@ -110,6 +104,35 @@ module Whatsapp
     def value_for(index, values, contact)
       value = values[index].to_s
       index.zero? && value.empty? ? contact.name : value
+    end
+
+    def standard_components(template, values, contact)
+      components = []
+
+      if template.header_type == "text" && template.header_text.to_s.match?(/\{\{\d\}\}/)
+        components << { type: "header", parameters: header_parameters(template, values, contact) }
+      end
+
+      if template.variable_count.positive?
+        components << { type: "body", parameters: body_parameters(template, values, contact) }
+      end
+
+      components + button_parameters(template, values, contact)
+    end
+
+    # Authentication templates are shaped by Meta, not by the customer (see
+    # Templates::Payload): no header, the one-time code as the single body
+    # parameter, and the SAME code repeated as the OTP button's parameter.
+    # Meta fails the send with 132000 when that button parameter is missing,
+    # even though the template is approved — the local buttons array is
+    # whatever Import happened to read back and is not what gets sent.
+    def authentication_components(template, values, contact)
+      code = value_for(0, values, contact)
+
+      [
+        { type: "body", parameters: [ { type: "text", text: code } ] },
+        { type: "button", sub_type: "url", index: "0", parameters: [ { type: "text", text: code } ] }
+      ]
     end
 
     def body_parameters(template, values, contact)

@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "@/lib/api";
 import { PhonePreview } from "@/components/phone-preview";
-import { Badge, Button, Card, EmptyState, ErrorRetry, Field, PageHeader, PageSkeleton, Select, TextArea, TextInput } from "@/components/ui";
+import { Badge, Button, Card, ConfirmDialog, EmptyState, ErrorRetry, Field, PageHeader, PageSkeleton, Select, TextArea, TextInput } from "@/components/ui";
 import { HeaderType, LibraryTemplate, Template, TemplateButton, TemplateCategory, TemplateStatus } from "@/lib/types";
 
 const statusBadge: Record<TemplateStatus, { variant: "success" | "warning" | "danger" | "default"; label: string }> = {
@@ -13,6 +13,13 @@ const statusBadge: Record<TemplateStatus, { variant: "success" | "warning" | "da
   paused: { variant: "danger", label: "Paused" },
   draft: { variant: "default", label: "Draft" },
 };
+
+// Mirrors MessageTemplate::EDITABLE_STATUSES / DELETABLE_STATUSES. Approved is
+// in neither: Meta caps approved edits at one a day, and deleting an approved
+// template locks its name up there for 30 days. Pending is mid-review and
+// locked by Meta itself.
+const EDITABLE: TemplateStatus[] = ["draft", "rejected", "paused"];
+const DELETABLE: TemplateStatus[] = ["draft", "rejected"];
 
 const CATEGORY_INFO: Record<TemplateCategory, { rule: string; example: string }> = {
   MARKETING: { rule: "Promotions, offers, announcements", example: "Sale is live · new arrivals · abandoned cart" },
@@ -44,7 +51,12 @@ export default function TemplatesPage() {
 
   const [building, setBuilding] = useState(false);
   const [draft, setDraft] = useState<Draft>(EMPTY);
+  // The row being edited, or null when the builder is composing a new template.
+  const [editing, setEditing] = useState<Template | null>(null);
   const [businessName, setBusinessName] = useState("Your business");
+  const [deleting, setDeleting] = useState<Template | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const [syncing, setSyncing] = useState(false);
   const [syncResult, setSyncResult] = useState<{ created: number; updated: number; skipped: string[] } | null>(null);
@@ -71,14 +83,40 @@ export default function TemplatesPage() {
     return () => clearInterval(t);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  function startBlank() { setDraft(EMPTY); setBuilding(true); }
+  function startBlank() { setEditing(null); setDraft(EMPTY); setBuilding(true); }
   function useLibrary(l: LibraryTemplate) {
+    setEditing(null);
     setDraft({
       name: l.key, language: "en", category: l.category,
       header_type: l.header_type, header_text: l.header_text ?? "", footer_text: l.footer_text ?? "",
       body: l.body, variables: l.variables, sample_values: l.sample_values, buttons: l.buttons,
     });
     setBuilding(true);
+  }
+
+  function startEdit(t: Template) {
+    setEditing(t);
+    setDraft({
+      name: t.name, language: t.language, category: t.category,
+      header_type: t.header_type, header_text: t.header_text ?? "", footer_text: t.footer_text ?? "",
+      body: t.body, variables: t.variables, sample_values: t.sample_values, buttons: t.buttons,
+    });
+    setBuilding(true);
+  }
+
+  async function confirmDelete() {
+    if (!deleting) return;
+    setDeleteBusy(true);
+    setDeleteError(null);
+    try {
+      await api(`/v1/message_templates/${deleting.id}`, { method: "DELETE" });
+      setDeleting(null);
+      load();
+    } catch (e) {
+      setDeleteError(e instanceof Error ? e.message : "Could not delete the template.");
+    } finally {
+      setDeleteBusy(false);
+    }
   }
 
   async function syncFromMeta() {
@@ -96,13 +134,9 @@ export default function TemplatesPage() {
     }
   }
 
-  async function action(id: number, verb: "duplicate" | "resubmit", body?: Template) {
+  async function duplicate(id: number) {
     try {
-      if (verb === "resubmit" && body) {
-        await api(`/v1/message_templates/${id}/resubmit`, { method: "POST", body: JSON.stringify(body) });
-      } else {
-        await api(`/v1/message_templates/${id}/duplicate`, { method: "POST" });
-      }
+      await api(`/v1/message_templates/${id}/duplicate`, { method: "POST" });
       load();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Action failed.");
@@ -113,7 +147,7 @@ export default function TemplatesPage() {
   if (!templates) return <PageSkeleton />;
 
   if (building) {
-    return <Builder draft={draft} setDraft={setDraft} businessName={businessName} onClose={() => setBuilding(false)} onSaved={() => { setBuilding(false); load(); }} />;
+    return <Builder draft={draft} setDraft={setDraft} editing={editing} businessName={businessName} onClose={() => setBuilding(false)} onSaved={() => { setBuilding(false); load(); }} />;
   }
 
   return (
@@ -220,22 +254,45 @@ export default function TemplatesPage() {
                   <span className="font-normal text-ink-muted">Use Sync from Meta to pick up the latest status.</span>
                 </p>
               )}
-              <div className="mt-auto flex gap-1 border-t border-line pt-3">
-                {t.status === "rejected" && <Button onClick={() => action(t.id, "resubmit", t)}>Resubmit</Button>}
-                <Button variant="ghost" onClick={() => action(t.id, "duplicate")}>Duplicate</Button>
+              <div className="mt-auto flex flex-wrap gap-1 border-t border-line pt-3">
+                {EDITABLE.includes(t.status) && <Button onClick={() => startEdit(t)}>Edit &amp; resubmit</Button>}
+                <Button variant="ghost" onClick={() => duplicate(t.id)}>Duplicate</Button>
+                {DELETABLE.includes(t.status) && (
+                  <Button variant="ghost" className="ml-auto text-danger" onClick={() => { setDeleteError(null); setDeleting(t); }}>Delete</Button>
+                )}
               </div>
             </Card>
           ))}
         </div>
       )}
+
+      <ConfirmDialog
+        open={deleting !== null}
+        onClose={() => setDeleting(null)}
+        onConfirm={confirmDelete}
+        loading={deleteBusy}
+        title={`Delete “${deleting?.name ?? ""}”?`}
+        confirmLabel="Delete template"
+        message={
+          <>
+            <p>
+              {deleting?.meta_template_id
+                ? "This removes the template from your WhatsApp Business Account as well as from Sandesh. The name becomes free to use again."
+                : "This template was never sent to WhatsApp, so it only exists here. Deleting it is immediate."}
+            </p>
+            {deleteError && <p role="alert" className="mt-3 rounded-2xl bg-danger-soft px-3 py-2 text-danger">{deleteError}</p>}
+          </>
+        }
+      />
     </div>
   );
 }
 
 // ── Two-pane builder ─────────────────────────────────────────────────────────
 
-function Builder({ draft, setDraft, businessName, onClose, onSaved }: {
-  draft: Draft; setDraft: (d: Draft) => void; businessName: string; onClose: () => void; onSaved: () => void;
+function Builder({ draft, setDraft, editing, businessName, onClose, onSaved }: {
+  draft: Draft; setDraft: (d: Draft) => void; editing: Template | null;
+  businessName: string; onClose: () => void; onSaved: () => void;
 }) {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -264,20 +321,35 @@ function Builder({ draft, setDraft, businessName, onClose, onSaved }: {
     && !draft.buttons.some((b) => b.type === "quick_reply" && /stop|unsubscribe/i.test(b.text));
   const missingSamples = draft.sample_values.some((s) => !s.trim());
   const overLimit = draft.body.length > LIMITS.body || draft.footer_text.length > LIMITS.footer || draft.header_text.length > LIMITS.header;
-  const canSubmit = Boolean(draft.name.trim() && draft.body.trim()) && !missingSamples && !overLimit;
+  // Meta writes every word of an authentication template and takes exactly one
+  // thing from us: the passcode, as {{1}}. Without it the template is approved
+  // and unsendable, so the API refuses it — say so here rather than there.
+  const isAuth = draft.category === "AUTHENTICATION";
+  const missingCodeSlot = isAuth && !/\{\{1\}\}/.test(draft.body);
+  // Media headers need the sample file uploaded through Meta's resumable upload
+  // API, which Sandesh does not do yet — the API records the same refusal.
+  const mediaHeader = ["image", "video", "document"].includes(draft.header_type);
+  const canSubmit = Boolean(draft.name.trim() && draft.body.trim()) && !missingSamples && !overLimit && !missingCodeSlot && !mediaHeader;
+
+  // Meta fixes a template's name and language when it first accepts it, so an
+  // edit can change everything except those two. A draft that never reached
+  // Meta is still ours to rename.
+  const nameLocked = Boolean(editing?.meta_template_id);
 
   async function submit() {
     setError(null);
     setSubmitting(true);
     try {
-      await api<Template>("/v1/message_templates", {
-        method: "POST",
-        body: JSON.stringify({
-          ...draft,
-          name: draft.name.trim().toLowerCase().replace(/\s+/g, "_"),
-          buttons: draft.buttons,
-        }),
-      });
+      const payload = {
+        ...draft,
+        name: draft.name.trim().toLowerCase().replace(/\s+/g, "_"),
+        buttons: draft.buttons,
+      };
+      if (editing) {
+        await api<Template>(`/v1/message_templates/${editing.id}/resubmit`, { method: "POST", body: JSON.stringify(payload) });
+      } else {
+        await api<Template>("/v1/message_templates", { method: "POST", body: JSON.stringify(payload) });
+      }
       onSaved();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not submit the template.");
@@ -293,15 +365,30 @@ function Builder({ draft, setDraft, businessName, onClose, onSaved }: {
 
   return (
     <div className="animate-fade-in">
-      <PageHeader title="New template" subtitle="Compose the components, add sample values, and submit for Meta review." />
+      <PageHeader
+        title={editing ? "Edit template" : "New template"}
+        subtitle={editing
+          ? "Fix the copy and send it back to Meta — the verdict lands here once review finishes."
+          : "Compose the components, add sample values, and submit for Meta review."}
+      />
+
+      {editing?.rejected_reason && (
+        <div className="mb-6 rounded-2xl border border-danger/30 bg-danger-soft px-4 py-3">
+          <p className="readout text-danger">{editing.status === "paused" ? "Why WhatsApp paused this" : "Why Meta rejected this"}</p>
+          <p className="mt-1 text-sm text-ink-secondary">{editing.rejected_reason}</p>
+        </div>
+      )}
+
       <div className="grid gap-6 lg:grid-cols-5">
         <div className="space-y-5 lg:col-span-3">
           {/* Basics */}
           <Card className="space-y-5">
             <div className="grid gap-5 sm:grid-cols-3">
-              <Field label="Name" hint="Lowercase_snake."><TextInput value={draft.name} onChange={(e) => set("name", e.target.value)} placeholder="spring_sale_2026" autoFocus /></Field>
-              <Field label="Language">
-                <Select value={draft.language} onChange={(e) => set("language", e.target.value)}>
+              <Field label="Name" hint={nameLocked ? "Fixed by WhatsApp — duplicate to publish under a new name." : "Lowercase_snake."}>
+                <TextInput value={draft.name} onChange={(e) => set("name", e.target.value)} placeholder="spring_sale_2026" autoFocus={!nameLocked} disabled={nameLocked} />
+              </Field>
+              <Field label="Language" hint={nameLocked ? "Fixed by WhatsApp." : undefined}>
+                <Select value={draft.language} onChange={(e) => set("language", e.target.value)} disabled={nameLocked}>
                   <option value="en">English</option><option value="en_GB">English (UK)</option><option value="en_AU">English (AU)</option><option value="ne">Nepali</option>
                 </Select>
               </Field>
@@ -383,12 +470,15 @@ function Builder({ draft, setDraft, businessName, onClose, onSaved }: {
           </Card>
 
           {/* Guardrails */}
-          {(needsOptOut || missingSamples) && (
+          {(needsOptOut || missingSamples || missingCodeSlot || mediaHeader || isAuth) && (
             <div className="rounded-2xl border border-warning/30 bg-warning-soft px-4 py-3">
               <p className="readout text-warning">Before you submit</p>
               <ul className="mt-1.5 space-y-1 text-sm text-ink-secondary">
                 {needsOptOut && <li>· Marketing templates need an opt-out — add “Reply STOP to opt out” to the footer, or a Stop reply button</li>}
                 {missingSamples && <li>· Every variable needs a sample value — Meta rejects templates without examples</li>}
+                {missingCodeSlot && <li>· Authentication templates need the passcode as {"{{1}}"} in the body — e.g. “{"{{1}}"} is your verification code”</li>}
+                {isAuth && !missingCodeSlot && <li>· WhatsApp writes the wording of authentication templates itself — your header, footer and buttons aren’t sent, and recipients get a Copy code button</li>}
+                {mediaHeader && <li>· Image, video and document headers have to be created in WhatsApp Manager, then pulled in with “Sync from Meta” — the sample file can’t be uploaded from here yet</li>}
               </ul>
             </div>
           )}
@@ -396,7 +486,9 @@ function Builder({ draft, setDraft, businessName, onClose, onSaved }: {
 
           <div className="flex items-center justify-between border-t border-line pt-4">
             <Button variant="ghost" onClick={onClose}>Cancel</Button>
-            <Button variant="primary" onClick={submit} loading={submitting} disabled={!canSubmit}>Submit for review</Button>
+            <Button variant="primary" onClick={submit} loading={submitting} disabled={!canSubmit}>
+              {editing ? "Save & resubmit" : "Submit for review"}
+            </Button>
           </div>
         </div>
 
