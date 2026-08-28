@@ -10,7 +10,12 @@ class Campaign < ApplicationRecord
 
   validates :name, presence: true
   validates :status, inclusion: { in: STATUSES }
-  validate :template_must_be_approved, on: :create
+  # A draft is a saved intention, not a send. The template it points at can be
+  # in review, or can have been paused by Meta after the draft was written —
+  # refusing to SAVE that would strand the customer's work on a decision that
+  # is Meta's to reverse. The gate that matters runs at launch
+  # (V1::CampaignsController#send_blocker), where it can still stop a send.
+  validate :template_must_be_approved, on: :create, unless: :draft?
 
   scope :due, -> { where(status: "scheduled").where(scheduled_at: ..Time.current) }
 
@@ -27,6 +32,8 @@ class Campaign < ApplicationRecord
     scope = scope.where.not("tags && ARRAY[?]::varchar[]", exclude_tags) if exclude_tags.present?
     scope
   end
+
+  def draft? = status == "draft"
 
   def counts
     {
