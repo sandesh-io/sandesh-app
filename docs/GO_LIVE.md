@@ -136,8 +136,28 @@ webhook. The endpoint is `POST /webhooks/whatsapp` on the API (`:3451`).
      (see `DEPLOY.md`)
    - Verify token: exactly your `WHATSAPP_VERIFY_TOKEN`
 3. Click **Verify and save** — Meta performs the handshake against the API.
-4. Under **Webhook fields**, subscribe to **messages** and
-   **message_template_status_update**.
+4. Under **Webhook fields**, subscribe to every field the API handles —
+   `WebhookProcessJob` has a branch for each and Meta delivers nothing for an
+   unticked one, with no error to say so:
+
+   **messages** · **message_template_status_update** ·
+   **message_template_quality_update** · **template_category_update** ·
+   **account_update** · **account_review_update** ·
+   **business_capability_update** · **phone_number_quality_update** ·
+   **phone_number_name_update**
+
+   Check what is actually ticked without trusting the dashboard:
+
+   ```bash
+   bin/rails "whatsapp:webhooks:fields"
+   ```
+
+   It reads the app's own subscription from Meta and names anything missing.
+   The one that bites quietly is `message_template_status_update`: without it a
+   template you submit stays `pending` in Sandesh forever while Meta shows it
+   APPROVED, so no campaign can select it. `TemplateStatusReconcileJob` re-reads
+   pending templates from Meta every 15 minutes as a floor under that, but it is
+   a fallback — tick the field.
 
 Signatures: with an app secret set, every delivery is verified against
 `X-Hub-Signature-256` and forgeries are rejected. In production a secret is

@@ -7,13 +7,48 @@ module Whatsapp
     module Payload
       BUTTON_TYPES = { "quick_reply" => "QUICK_REPLY", "url" => "URL", "phone" => "PHONE_NUMBER" }.freeze
 
+      # Authentication templates are Meta's copy, not ours. The API refuses any
+      # custom text in the header, body or footer of an AUTHENTICATION template
+      # and writes the wording itself, in every language it approves. What we
+      # send is the SHAPE: a body that opts into the security line, a footer
+      # that declares the expiry, and exactly one OTP button.
+      #
+      # The local `body` is not thrown away — it stays the preview copy the
+      # builder and the campaign screen render, and it is where variable_count
+      # reads the code slot from. It just never reaches Meta.
+      AUTH_CODE_EXPIRATION_MINUTES = 10
+      AUTH_OTP_BUTTON_TEXT = "Copy code".freeze
+      # Meta drops an undelivered authentication message rather than sitting on
+      # it: a passcode that arrives after it expires is worse than none.
+      AUTH_SEND_TTL_SECONDS = 600
+
       def self.build(template)
-        {
-          name: template.name,
-          language: template.language,
-          category: template.category,
-          components: components_for(template)
-        }
+        base = { name: template.name, language: template.language, category: template.category }
+
+        if template.category == "AUTHENTICATION"
+          base.merge(message_send_ttl_seconds: AUTH_SEND_TTL_SECONDS, components: authentication_components)
+        else
+          base.merge(components: components_for(template))
+        end
+      end
+
+      # The edit endpoint (POST /{template_id}) takes a different shape from
+      # the create: it replaces ALL components at once, and it will not accept
+      # `name` or `language` — both are fixed for the life of a template at
+      # Meta. Category and the send TTL are editable, so they stay.
+      def self.build_edit(template)
+        build(template).except(:name, :language)
+      end
+
+      # COPY_CODE only. ONE_TAP and ZERO_TAP additionally need the customer's
+      # Android package name and signing-key hash; Sandesh has nowhere to hold
+      # those, and a wrong one fails Meta's review rather than erroring at us.
+      def self.authentication_components
+        [
+          { type: "BODY", add_security_recommendation: true },
+          { type: "FOOTER", code_expiration_minutes: AUTH_CODE_EXPIRATION_MINUTES },
+          { type: "BUTTONS", buttons: [ { type: "OTP", otp_type: "COPY_CODE", text: AUTH_OTP_BUTTON_TEXT } ] }
+        ]
       end
 
       def self.components_for(template)

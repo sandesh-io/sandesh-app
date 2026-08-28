@@ -5,7 +5,8 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { useRouteSegment } from "@/lib/route-segment";
 import { formatUsd } from "@/components/phone-preview";
-import { Badge, Button, Card, ErrorRetry, PageHeader, PageSkeleton } from "@/components/ui";
+import { useRouter } from "next/navigation";
+import { Badge, Button, Card, ConfirmDialog, ErrorRetry, PageHeader, PageSkeleton } from "@/components/ui";
 import { Campaign, Message, MessageStatus, Template } from "@/lib/types";
 import { statusBadge } from "../page";
 
@@ -40,9 +41,11 @@ export function CampaignDetail() {
 }
 
 function CampaignDetailInner({ id }: { id: string }) {
+  const router = useRouter();
   const [data, setData] = useState<Detail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
 
   const load = useCallback(() => {
     setError(null);
@@ -51,9 +54,22 @@ function CampaignDetailInner({ id }: { id: string }) {
 
   useEffect(() => {
     load();
+    // A draft changes only when someone edits it — no counters to chase.
+    if (data?.campaign.status === "draft") return;
     const t = setInterval(load, 3000);
     return () => clearInterval(t);
-  }, [load]);
+  }, [load, data?.campaign.status]);
+
+  async function deleteDraft() {
+    setBusy(true);
+    try {
+      await api(`/v1/campaigns/${id}`, { method: "DELETE" });
+      router.push("/campaigns");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not delete the draft.");
+      setBusy(false);
+    }
+  }
 
   async function action(verb: "pause" | "resume" | "cancel") {
     setBusy(true);
@@ -71,6 +87,65 @@ function CampaignDetailInner({ id }: { id: string }) {
   if (!data) return <PageSkeleton />;
 
   const { campaign, template, messages } = data;
+
+  // A draft has never sent anything, so a delivery funnel of zeroes and an
+  // empty recipient table say nothing. Show what it is and how to finish it.
+  if (campaign.status === "draft") {
+    return (
+      <div className="animate-fade-in">
+        <p className="mb-2 text-sm">
+          <Link href="/campaigns" className="text-accent-strong hover:underline">← Campaigns</Link>
+        </p>
+        <PageHeader
+          title={campaign.name}
+          subtitle="Saved draft — nothing has been sent, and no cost has been incurred."
+          action={
+            <div className="flex items-center gap-2">
+              <Badge variant={statusBadge.draft.variant}>{statusBadge.draft.label}</Badge>
+              <Button variant="ghost" className="text-danger" onClick={() => setConfirmingDelete(true)}>Delete</Button>
+              <Link href={`/campaigns/new?draft=${campaign.id}`}><Button variant="primary">Edit &amp; launch</Button></Link>
+            </div>
+          }
+        />
+
+        <Card>
+          <dl className="divide-y divide-line text-sm">
+            {[
+              ["Template", template ? `${template.name} · ${template.category.toLowerCase()}` : "—"],
+              ["Template status", template ? template.status : "—"],
+              ["Include tags", campaign.audience_tags.length ? campaign.audience_tags.join(", ") : "all opted-in"],
+              ["Exclude tags", campaign.exclude_tags.length ? campaign.exclude_tags.join(", ") : "none"],
+              ["Scheduled for", campaign.scheduled_at ? new Date(campaign.scheduled_at).toLocaleString() : "not scheduled"],
+            ].map(([k, v]) => (
+              <div key={k} className="flex items-center justify-between gap-4 py-2.5">
+                <dt className="text-ink-secondary">{k}</dt>
+                <dd className="text-right font-medium text-ink">{v}</dd>
+              </div>
+            ))}
+          </dl>
+          {template && template.status !== "approved" && (
+            <p className="mt-4 rounded-2xl bg-warning-soft px-4 py-3 text-sm text-ink-secondary">
+              This draft points at a template that isn&apos;t approved ({template.status}). The audience and copy are
+              saved — the campaign can launch once WhatsApp approves it.
+            </p>
+          )}
+        </Card>
+
+        {error && <p role="alert" className="mt-4 rounded-2xl bg-danger-soft px-4 py-3 text-sm text-danger">{error}</p>}
+
+        <ConfirmDialog
+          open={confirmingDelete}
+          onClose={() => setConfirmingDelete(false)}
+          onConfirm={deleteDraft}
+          loading={busy}
+          title={`Delete “${campaign.name}”?`}
+          confirmLabel="Delete draft"
+          message="This draft has never sent a message, so nothing is lost from your delivery history. It can't be undone."
+        />
+      </div>
+    );
+  }
+
   const c = campaign.counts;
   const denom = Math.max(c.sent, 1);
   const failed = messages.filter((m) => m.status === "failed");
