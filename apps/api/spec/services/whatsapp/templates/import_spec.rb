@@ -61,6 +61,21 @@ RSpec.describe Whatsapp::Templates::Import do
     expect(workspace.message_templates.exists?(name: "bare_promo")).to be(false)
   end
 
+  # Regression: the rejected template used to be initialized through
+  # workspace.message_templates, which left it in the association's in-memory
+  # target. The association's autosave then re-raised it on the next save of the
+  # workspace — "Message templates is invalid", thrown from wherever that save
+  # happened to be. In production that was Whatsapp::BusinessProfile, and it took
+  # ConnectionSyncJob down mid-run.
+  it "leaves the workspace saveable after a remote template fails validation" do
+    stub_list(remote_template("name" => "bare_promo",
+      "components" => [ { "type" => "BODY", "text" => "Huge sale this week only!" } ]))
+
+    described_class.call(workspace)
+
+    expect { workspace.update!(meta_business_profile: { "about" => "hi" }) }.not_to raise_error
+  end
+
   it "follows pagination" do
     page2 = "https://graph.facebook.com/v25.0/WABA1/message_templates?after=cursor"
     stub_request(:get, endpoint)

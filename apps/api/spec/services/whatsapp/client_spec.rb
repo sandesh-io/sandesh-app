@@ -87,6 +87,31 @@ RSpec.describe Whatsapp::Client do
       expect(described_class.for(workspace.default_phone_number).send_template(contact:, template:, values: [ "", "20%" ]).ok?).to be(true)
     end
 
+    # An authentication template Meta approved is still unsendable without the
+    # OTP button parameter: Meta answers 132000 ("number of parameters does not
+    # match"). The code goes in twice — body and button — and the header the
+    # customer may have typed locally must not be sent at all.
+    it "repeats the one-time code on the OTP button and sends no header" do
+      template = create(:message_template, :authentication, workspace:, header_type: "text", header_text: "Code {{1}}")
+
+      stub_request(:post, "https://graph.facebook.com/v25.0/555001/messages")
+        .with(body: hash_including(
+          "template" => hash_including(
+            "components" => [
+              { "type" => "body", "parameters" => [ { "type" => "text", "text" => "482913" } ] },
+              { "type" => "button", "sub_type" => "url", "index" => "0",
+                "parameters" => [ { "type" => "text", "text" => "482913" } ] }
+            ]
+          )
+        ))
+        .to_return(status: 200, body: { messages: [ { id: "wamid.otp.1" } ] }.to_json)
+
+      result = described_class.for(workspace.default_phone_number)
+        .send_template(contact:, template:, values: [ "482913" ])
+
+      expect(result.ok?).to be(true)
+    end
+
     it "maps Meta error codes to actionable copy and a retry verdict" do
       stub_request(:post, "https://graph.facebook.com/v25.0/555001/messages")
         .to_return(status: 400, body: { error: { code: 132_001, message: "(#132001) Template name does not exist" } }.to_json)

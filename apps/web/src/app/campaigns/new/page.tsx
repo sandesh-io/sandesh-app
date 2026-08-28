@@ -36,11 +36,21 @@ export default function NewCampaignPage() {
 
   const [estimate, setEstimate] = useState<CampaignEstimate | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [savingDraft, setSavingDraft] = useState(false);
+  const [savedAt, setSavedAt] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  // A draft that lives on the server (from "Save draft", or from duplicating a
+  // campaign). Distinct from the localStorage autosave below: that one is a
+  // per-browser safety net for unsaved work, this one is a record the customer
+  // deliberately kept and can come back to from another machine.
+  const [serverDraftId, setServerDraftId] = useState<number | null>(null);
+  const [loadingDraft, setLoadingDraft] = useState(false);
 
   const [restored, setRestored] = useState<{ savedAt: number; dropped: string[] } | null>(null);
   const hydratedRef = useRef(false);        // autosave stays off until the draft restore has had its turn
   const fromUrlSegmentRef = useRef(false);
+  const fromServerDraftRef = useRef(false);
   const lastTemplateIdRef = useRef("");
   const owner = getStoredUser()?.email ?? "";
 
@@ -53,7 +63,8 @@ export default function NewCampaignPage() {
       .catch(() => {});
   }, []);
 
-  // Prefill the audience from a saved segment carried over from Contacts (?tags=&exclude=).
+  // Prefill the audience from a saved segment carried over from Contacts (?tags=&exclude=),
+  // or reopen a saved draft (?draft=<id>).
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const parse = (key: string) => (params.get(key) ?? "").split(",").map((t) => t.trim()).filter(Boolean);
@@ -62,6 +73,29 @@ export default function NewCampaignPage() {
     fromUrlSegmentRef.current = inc.length > 0 || exc.length > 0;
     if (inc.length) setIncludeTags(inc);
     if (exc.length) setExcludeTags(exc);
+
+    const draftId = Number(params.get("draft"));
+    if (!Number.isFinite(draftId) || draftId <= 0) return;
+    fromServerDraftRef.current = true;
+    setLoadingDraft(true);
+    api<{ campaign: Campaign }>(`/v1/campaigns/${draftId}`)
+      .then(({ campaign }) => {
+        setServerDraftId(campaign.id);
+        setName(campaign.name);
+        setTemplateId(String(campaign.message_template_id));
+        lastTemplateIdRef.current = String(campaign.message_template_id); // keep the reset effect off the loaded values
+        setIncludeTags(campaign.audience_tags ?? []);
+        setExcludeTags(campaign.exclude_tags ?? []);
+        setValues(campaign.variable_values ?? []);
+        if (campaign.scheduled_at) {
+          setScheduleMode("later");
+          // datetime-local wants a local, second-less string.
+          setScheduledAt(new Date(campaign.scheduled_at).toISOString().slice(0, 16));
+        }
+        setStep(STEPS.length - 1); // a saved draft is here to be reviewed and sent
+      })
+      .catch((e) => setError(e instanceof Error ? e.message : "Could not open that draft."))
+      .finally(() => setLoadingDraft(false));
   }, []);
 
   const approved = useMemo(() => (templates ?? []).filter((t) => t.status === "approved"), [templates]);
@@ -97,8 +131,9 @@ export default function NewCampaignPage() {
   useEffect(() => {
     if (hydratedRef.current || !templates || !contacts) return;
     hydratedRef.current = true;
-    // Arriving with an explicit segment from Contacts means "campaign for these people" — that wins.
-    if (fromUrlSegmentRef.current || !owner) return;
+    // Arriving with an explicit segment from Contacts means "campaign for these people" — that wins,
+    // and so does an explicitly reopened server draft.
+    if (fromUrlSegmentRef.current || fromServerDraftRef.current || !owner) return;
 
     const stored = loadCampaignDraft(owner);
     if (!stored) return;
@@ -114,7 +149,7 @@ export default function NewCampaignPage() {
   }, [templates, contacts, approved, tags, owner, applyDraft]);
 
   useEffect(() => {
-    if (!hydratedRef.current || !owner) return;
+    if (!hydratedRef.current || !owner || fromServerDraftRef.current) return;
     saveCampaignDraft(owner, { step, name, templateId, includeTags, excludeTags, values, scheduleMode, scheduledAt });
   }, [owner, step, name, templateId, includeTags, excludeTags, values, scheduleMode, scheduledAt]);
 
@@ -157,21 +192,61 @@ export default function NewCampaignPage() {
     true,                                                     // Review
   ][step];
 
+  function payload() {
+    return {
+      name,
+      message_template_id: Number(templateId),
+      audience_tags: includeTags,
+      exclude_tags: excludeTags,
+      variable_values: values,
+    };
+  }
+
+  const scheduledIso = () => (scheduleMode === "later" && scheduledAt ? new Date(scheduledAt).toISOString() : null);
+
+  /** Keep the work without sending it. Creates the draft the first time, patches it after. */
+  async function saveDraft() {
+    setError(null);
+    setSavingDraft(true);
+    try {
+      if (serverDraftId) {
+        await api<Campaign>(`/v1/campaigns/${serverDraftId}`, { method: "PATCH", body: JSON.stringify(payload()) });
+      } else {
+        const created = await api<Campaign>("/v1/campaigns", {
+          method: "POST",
+          body: JSON.stringify({ ...payload(), draft: true }),
+        });
+        setServerDraftId(created.id);
+        fromServerDraftRef.current = true;
+        clearCampaignDraft(); // the browser copy has been promoted to a real one
+      }
+      setSavedAt(Date.now());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save the draft.");
+    } finally {
+      setSavingDraft(false);
+    }
+  }
+
   async function launch() {
     setError(null);
     setSubmitting(true);
     try {
-      const campaign = await api<Campaign>("/v1/campaigns", {
-        method: "POST",
-        body: JSON.stringify({
-          name,
-          message_template_id: Number(templateId),
-          audience_tags: includeTags,
-          exclude_tags: excludeTags,
-          variable_values: values,
-          scheduled_at: scheduleMode === "later" ? new Date(scheduledAt).toISOString() : null,
-        }),
-      });
+      let campaign: Campaign;
+      if (serverDraftId) {
+        // Save first, then launch: /launch re-reads the row and deliberately
+        // takes no campaign fields of its own, so unsaved edits would be lost.
+        await api<Campaign>(`/v1/campaigns/${serverDraftId}`, { method: "PATCH", body: JSON.stringify(payload()) });
+        campaign = await api<Campaign>(`/v1/campaigns/${serverDraftId}/launch`, {
+          method: "POST",
+          body: JSON.stringify({ scheduled_at: scheduledIso() }),
+        });
+      } else {
+        campaign = await api<Campaign>("/v1/campaigns", {
+          method: "POST",
+          body: JSON.stringify({ ...payload(), scheduled_at: scheduledIso() }),
+        });
+      }
       clearCampaignDraft();
       router.push(`/campaigns/${campaign.id}`);
     } catch (err) {
@@ -181,11 +256,14 @@ export default function NewCampaignPage() {
   }
 
   if (error && !templates) return <p role="alert" className="rounded-2xl bg-danger-soft px-4 py-3 text-sm text-danger">{error}</p>;
-  if (!templates || !contacts) return <PageSkeleton />;
+  if (!templates || !contacts || loadingDraft) return <PageSkeleton />;
 
   return (
     <div className="animate-fade-in">
-      <PageHeader title="New campaign" subtitle="Broadcast an approved template to an opted-in audience — priced and checked before it sends." />
+      <PageHeader
+        title={serverDraftId ? "Edit draft campaign" : "New campaign"}
+        subtitle="Broadcast an approved template to an opted-in audience — priced and checked before it sends."
+      />
 
       {restored && <RestoredNotice savedAt={restored.savedAt} dropped={restored.dropped} onStartOver={startOver} />}
 
@@ -297,17 +375,23 @@ export default function NewCampaignPage() {
 
             {error && <p role="alert" className="rounded-2xl bg-danger-soft px-4 py-3 text-sm text-danger">{error}</p>}
 
-            <div className="flex items-center justify-between gap-3 border-t border-line pt-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
               <Button variant="ghost" onClick={() => (step === 0 ? router.back() : setStep(step - 1))}>
                 {step === 0 ? "Cancel" : "Back"}
               </Button>
-              {step < STEPS.length - 1 ? (
-                <Button variant="primary" onClick={() => setStep(step + 1)} disabled={!canNext}>Continue</Button>
-              ) : (
-                <Button variant="primary" onClick={launch} loading={submitting} disabled={audienceCount === 0}>
-                  {scheduleMode === "now" ? `Send to ${audienceCount} now` : `Schedule for ${audienceCount}`}
+              <div className="flex items-center gap-2">
+                {savedAt && <span className="readout text-ink-muted">Draft saved {savedAgo(savedAt)}</span>}
+                <Button onClick={saveDraft} loading={savingDraft} disabled={!name.trim() || !templateId}>
+                  {serverDraftId ? "Save draft" : "Save as draft"}
                 </Button>
-              )}
+                {step < STEPS.length - 1 ? (
+                  <Button variant="primary" onClick={() => setStep(step + 1)} disabled={!canNext}>Continue</Button>
+                ) : (
+                  <Button variant="primary" onClick={launch} loading={submitting} disabled={audienceCount === 0}>
+                    {scheduleMode === "now" ? `Send to ${audienceCount} now` : `Schedule for ${audienceCount}`}
+                  </Button>
+                )}
+              </div>
             </div>
           </Card>
         </div>

@@ -90,6 +90,14 @@ FactoryBot.define do
       blocked_at { 1.hour.ago }
       blocked_reason { "Misleading claims" }
     end
+
+    # Meta owns the copy of an authentication template; {{1}} is the one-time
+    # code and the only thing Sandesh supplies.
+    trait :authentication do
+      category { "AUTHENTICATION" }
+      body { "{{1}} is your verification code." }
+      variables { [ "Code" ] }
+    end
   end
 
   factory :campaign do

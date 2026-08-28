@@ -64,4 +64,30 @@ RSpec.describe MessageTemplate do
       )
     end
   end
+
+  # Meta writes the copy of an authentication template; the code slot is the one
+  # thing it takes from us, and Client#send_template repeats that same value on
+  # the OTP button. A body without it is approved by Meta and unsendable here.
+  describe "authentication templates" do
+    it "rejects a body with no {{1}} code slot" do
+      template = build(:message_template, :authentication, body: "Here is your code.")
+
+      expect(template).not_to be_valid
+      expect(template.errors.full_messages.join).to match(/one-time code as \{\{1\}\}/)
+    end
+
+    it "accepts a body that carries the code slot" do
+      expect(build(:message_template, :authentication)).to be_valid
+    end
+
+    # Same reasoning as the marketing opt-out validation: Meta's own verdicts
+    # arrive by webhook and by Templates::Import and must always land, even on a
+    # row we would not have authored.
+    it "does not block Meta's verdict on a row that fails the rule" do
+      template = build(:message_template, :authentication, body: "Here is your code.")
+      template.save!(validate: false)
+
+      expect { template.update!(status: "paused", rejected_reason: "Meta paused it") }.not_to raise_error
+    end
+  end
 end

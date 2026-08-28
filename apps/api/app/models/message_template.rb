@@ -25,12 +25,40 @@ class MessageTemplate < ApplicationRecord
   validates :body, presence: true, length: { maximum: BODY_MAX }
   validates :header_text, length: { maximum: HEADER_TEXT_MAX }, allow_blank: true
   validates :footer_text, length: { maximum: FOOTER_MAX }, allow_blank: true
-  validate :marketing_body_includes_opt_out, if: :authoring_marketing_copy?
+  validate :marketing_body_includes_opt_out, if: :authoring_copy?
+  validate :authentication_body_has_code_slot, if: :authoring_copy?
   validate :buttons_are_valid
   # Mirrors the DB CHECK: a platform takedown always carries its reason.
   validates :blocked_reason, presence: true, if: -> { blocked_at.present? }
 
+  # Meta accepts edits only for templates it has already judged — APPROVED,
+  # REJECTED and PAUSED; a PENDING one is mid-review and locked. Rejected and
+  # paused edits are unlimited, which is the repair loop customers actually
+  # need. APPROVED is deliberately excluded: Meta caps those at 1 edit per 24h
+  # and 10 per 30 days, a budget Sandesh doesn't track, so we would burn a
+  # customer's allowance without being able to tell them what's left. Drafts
+  # never reached Meta and are ours alone.
+  EDITABLE_STATUSES = %w[draft rejected paused].freeze
+
+  # Narrower than editable, on purpose. Deleting an APPROVED template locks its
+  # name at Meta for 30 days, which strands anyone who deletes to "start over"
+  # with the same name. Rejected and draft carry no such lock.
+  DELETABLE_STATUSES = %w[draft rejected].freeze
+
   scope :approved, -> { where(status: "approved") }
+
+  # Meta shapes these end to end — see Templates::Payload and Client#send_template.
+  def authentication? = category == "AUTHENTICATION"
+
+  # A platform take-down outranks both: the operator blocked this row for a
+  # policy reason, and letting the tenant edit or delete it away would erase
+  # the thing being enforced against.
+  def editable? = !blocked? && EDITABLE_STATUSES.include?(status)
+  def deletable? = !blocked? && DELETABLE_STATUSES.include?(status)
+
+  # Meta fixes a template's name and language at creation; only an unsubmitted
+  # row can still be renamed.
+  def renamable? = meta_template_id.blank?
 
   # Operator policy take-down (admin console). Distinct from Meta's status.
   def blocked?
@@ -86,15 +114,28 @@ class MessageTemplate < ApplicationRecord
   private
 
   # Only while WE are authoring the copy. Meta re-categorising an approved
-  # template into MARKETING writes a row this validation rejects; as an
-  # unconditional record-level validation it would then fail EVERY later save —
+  # template into MARKETING writes a row these validations reject; as
+  # unconditional record-level validations they would then fail EVERY later save —
   # Meta's PAUSED/REJECTED verdict (WebhookProcessJob), a re-sync from Meta
   # (Templates::Import) and the operator's block! all use update!/save. Losing
   # Meta's pause on precisely the templates that earned one is worse than the
   # invalid row; #missing_marketing_opt_out? is what protects recipients.
-  def authoring_marketing_copy?
+  def authoring_copy?
     new_record? || will_save_change_to_body? || will_save_change_to_category? ||
       will_save_change_to_footer_text? || will_save_change_to_buttons?
+  end
+
+  # Meta writes every word of an authentication template (Templates::Payload)
+  # and takes exactly one thing from us: the one-time code, passed as {{1}} on
+  # the send and repeated on the OTP button. A body with no code slot therefore
+  # yields a template Meta approves and Sandesh can never send — caught here,
+  # while the customer is still looking at the form, rather than as a 132000 on
+  # the first real passcode.
+  def authentication_body_has_code_slot
+    return unless category == "AUTHENTICATION" && body.present?
+    return if body.match?(/\{\{1\}\}/)
+
+    errors.add(:base, "authentication templates need the one-time code as {{1}} in the body — e.g. “{{1}} is your verification code”")
   end
 
   def marketing_body_includes_opt_out

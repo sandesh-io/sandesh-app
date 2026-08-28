@@ -33,8 +33,15 @@ module Whatsapp
           status = StatusMap.local_for(remote["status"])
           next skipped << "#{remote['name']}: unrecognised status #{remote['status']}" if status.nil?
 
-          template = @workspace.message_templates.find_or_initialize_by(
-            name: remote["name"].to_s, language: remote["language"].to_s
+          # Built off the model, NOT off @workspace.message_templates: initializing
+          # through the association appends the record to its in-memory target, so
+          # a remote template that fails our validations (below) stays attached and
+          # the association's autosave re-raises it on the NEXT workspace.update! —
+          # far from here, as "Message templates is invalid". That is how one
+          # opt-out-less marketing template imported from Meta took down the whole
+          # of ConnectionSyncJob.
+          template = MessageTemplate.find_or_initialize_by(
+            workspace: @workspace, name: remote["name"].to_s, language: remote["language"].to_s
           )
           was_new = template.new_record?
           apply(template, remote, status)
