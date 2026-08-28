@@ -32,6 +32,14 @@ module Whatsapp
         end
       end
 
+      # The edit endpoint (POST /{template_id}) takes a different shape from
+      # the create: it replaces ALL components at once, and it will not accept
+      # `name` or `language` — both are fixed for the life of a template at
+      # Meta. Category and the send TTL are editable, so they stay.
+      def self.build_edit(template)
+        build(template).except(:name, :language)
+      end
+
       # COPY_CODE only. ONE_TAP and ZERO_TAP additionally need the customer's
       # Android package name and signing-key hash; Sandesh has nowhere to hold
       # those, and a wrong one fails Meta's review rather than erroring at us.
