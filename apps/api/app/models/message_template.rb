@@ -31,10 +31,34 @@ class MessageTemplate < ApplicationRecord
   # Mirrors the DB CHECK: a platform takedown always carries its reason.
   validates :blocked_reason, presence: true, if: -> { blocked_at.present? }
 
+  # Meta accepts edits only for templates it has already judged — APPROVED,
+  # REJECTED and PAUSED; a PENDING one is mid-review and locked. Rejected and
+  # paused edits are unlimited, which is the repair loop customers actually
+  # need. APPROVED is deliberately excluded: Meta caps those at 1 edit per 24h
+  # and 10 per 30 days, a budget Sandesh doesn't track, so we would burn a
+  # customer's allowance without being able to tell them what's left. Drafts
+  # never reached Meta and are ours alone.
+  EDITABLE_STATUSES = %w[draft rejected paused].freeze
+
+  # Narrower than editable, on purpose. Deleting an APPROVED template locks its
+  # name at Meta for 30 days, which strands anyone who deletes to "start over"
+  # with the same name. Rejected and draft carry no such lock.
+  DELETABLE_STATUSES = %w[draft rejected].freeze
+
   scope :approved, -> { where(status: "approved") }
 
   # Meta shapes these end to end — see Templates::Payload and Client#send_template.
   def authentication? = category == "AUTHENTICATION"
+
+  # A platform take-down outranks both: the operator blocked this row for a
+  # policy reason, and letting the tenant edit or delete it away would erase
+  # the thing being enforced against.
+  def editable? = !blocked? && EDITABLE_STATUSES.include?(status)
+  def deletable? = !blocked? && DELETABLE_STATUSES.include?(status)
+
+  # Meta fixes a template's name and language at creation; only an unsubmitted
+  # row can still be renamed.
+  def renamable? = meta_template_id.blank?
 
   # Operator policy take-down (admin console). Distinct from Meta's status.
   def blocked?

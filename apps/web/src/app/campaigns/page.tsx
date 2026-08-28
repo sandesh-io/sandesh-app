@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { formatUsd } from "@/components/phone-preview";
-import { Badge, Button, Card, EmptyState, ErrorRetry, PageHeader, PageSkeleton, StatCard, StatStrip } from "@/components/ui";
+import { Badge, Button, Card, ConfirmDialog, EmptyState, ErrorRetry, PageHeader, PageSkeleton, StatCard, StatStrip } from "@/components/ui";
 import { Campaign, CampaignStatus } from "@/lib/types";
 
 export const statusBadge: Record<CampaignStatus, { variant: "success" | "info" | "danger" | "default" | "warning" | "accent"; label: string }> = {
@@ -21,6 +21,8 @@ export default function CampaignsPage() {
   const [campaigns, setCampaigns] = useState<Campaign[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<number | null>(null);
+  const [deleting, setDeleting] = useState<Campaign | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
 
   const load = useCallback(() => {
     setError(null);
@@ -33,11 +35,25 @@ export default function CampaignsPage() {
     return () => clearInterval(t);
   }, [load]);
 
+  async function confirmDelete() {
+    if (!deleting) return;
+    setDeleteBusy(true);
+    try {
+      await api(`/v1/campaigns/${deleting.id}`, { method: "DELETE" });
+      setDeleting(null);
+      load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not delete the draft.");
+    } finally {
+      setDeleteBusy(false);
+    }
+  }
+
   async function action(id: number, verb: "pause" | "resume" | "cancel" | "duplicate") {
     setBusy(id);
     try {
       const res = await api<Campaign>(`/v1/campaigns/${id}/${verb}`, { method: "POST" });
-      if (verb === "duplicate") window.location.href = `/campaigns/${res.id}`;
+      if (verb === "duplicate") window.location.href = `/campaigns/new?draft=${res.id}`;
       else load();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Action failed.");
@@ -93,10 +109,12 @@ export default function CampaignsPage() {
                     <Badge variant={statusBadge[c.status].variant}>{statusBadge[c.status].label}</Badge>
                   </div>
                   <p className="tabular mt-1 font-mono text-[11px] text-ink-muted">
-                    {c.status === "scheduled" && c.scheduled_at
-                      ? `Scheduled for ${new Date(c.scheduled_at).toLocaleString()}`
-                      : `${c.counts.sent} sent · ${c.counts.delivered} delivered · ${c.counts.read} read · ${c.counts.replied} replied`}
-                    {c.estimated_cost_cents > 0 && ` · ${formatUsd(c.estimated_cost_cents)}`}
+                    {c.status === "draft"
+                      ? "Not sent yet — open it to finish and launch"
+                      : c.status === "scheduled" && c.scheduled_at
+                        ? `Scheduled for ${new Date(c.scheduled_at).toLocaleString()}`
+                        : `${c.counts.sent} sent · ${c.counts.delivered} delivered · ${c.counts.read} read · ${c.counts.replied} replied`}
+                    {c.status !== "draft" && c.estimated_cost_cents > 0 && ` · ${formatUsd(c.estimated_cost_cents)}`}
                   </p>
                 </div>
 
@@ -111,13 +129,32 @@ export default function CampaignsPage() {
                     <Button variant="ghost" onClick={() => action(c.id, "cancel")} loading={busy === c.id}>Cancel</Button>
                   )}
                   <Button variant="ghost" onClick={() => action(c.id, "duplicate")} loading={busy === c.id}>Duplicate</Button>
-                  <Link href={`/campaigns/${c.id}`}><Button>View</Button></Link>
+                  {c.status === "draft" ? (
+                    <>
+                      <Button variant="ghost" className="text-danger" onClick={() => setDeleting(c)}>Delete</Button>
+                      {/* Launching happens in the builder, where the audience count and
+                          pre-flight checks are on screen — never blind from a list row. */}
+                      <Link href={`/campaigns/new?draft=${c.id}`}><Button variant="primary">Edit &amp; launch</Button></Link>
+                    </>
+                  ) : (
+                    <Link href={`/campaigns/${c.id}`}><Button>View</Button></Link>
+                  )}
                 </div>
               </Card>
             ))}
           </div>
         </>
       )}
+
+      <ConfirmDialog
+        open={deleting !== null}
+        onClose={() => setDeleting(null)}
+        onConfirm={confirmDelete}
+        loading={deleteBusy}
+        title={`Delete “${deleting?.name ?? ""}”?`}
+        confirmLabel="Delete draft"
+        message="This draft has never sent a message, so nothing is lost from your delivery history. It can't be undone."
+      />
     </div>
   );
 }

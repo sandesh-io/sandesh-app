@@ -33,16 +33,53 @@ module V1
       render json: copy, status: :created
     end
 
-    # POST /v1/message_templates/:id/resubmit — re-send a rejected/draft template.
+    # POST /v1/message_templates/:id/resubmit — edit and re-send a template.
+    #
+    # Whether this creates or edits at Meta is TemplateSubmitJob's call, not
+    # ours: a row Meta already holds can only be changed through the edit
+    # endpoint, because Meta keeps the name reserved after a rejection.
     def resubmit
       template = current_workspace.message_templates.find(params[:id])
-      unless %w[rejected draft].include?(template.status)
-        return render json: { error: "Only rejected or draft templates can be resubmitted." }, status: :unprocessable_entity
+      unless template.editable?
+        return render json: { error: not_editable_reason(template) }, status: :unprocessable_entity
       end
 
-      template.update!(template_params.merge(status: "pending", rejected_reason: nil))
+      attrs = template_params
+      # Meta fixes name and language at creation. Silently dropping a rename
+      # would show the customer a name in the form that Meta never receives.
+      if !template.renamable? && renaming?(template, attrs)
+        return render json: { error: "WhatsApp fixes a template's name and language when it is first submitted. Duplicate this template to publish it under a new name." },
+                      status: :unprocessable_entity
+      end
+
+      template.update!(attrs.merge(status: "pending", rejected_reason: nil))
       submit_for_review(template)
       render json: template
+    end
+
+    # DELETE /v1/message_templates/:id — remove a draft or rejected template,
+    # at Meta first and locally only if Meta let go. Approved templates are
+    # excluded: deleting one locks its name at Meta for 30 days.
+    def destroy
+      template = current_workspace.message_templates.find(params[:id])
+      unless template.deletable?
+        return render json: { error: not_deletable_reason(template) }, status: :unprocessable_entity
+      end
+      if (used_by = template.campaigns.count).positive?
+        return render json: { error: "#{used_by} campaign#{'s' if used_by > 1} still #{used_by == 1 ? 'uses' : 'use'} this template — delete #{used_by == 1 ? 'it' : 'them'} first." },
+                      status: :unprocessable_entity
+      end
+
+      # Mock workspaces never reached Meta, so there is nothing up there to
+      # release — Destroy short-circuits on a blank meta_template_id anyway,
+      # but skipping the call keeps demo mode offline by construction.
+      if current_workspace.live?
+        result = Whatsapp::Templates::Destroy.call(template)
+        return render json: { error: result.error }, status: :bad_gateway unless result.ok
+      end
+
+      template.destroy!
+      head :no_content
     end
 
     # POST /v1/message_templates/sync — mirror the WABA's templates from Meta,
@@ -92,6 +129,25 @@ module V1
         # Mock mode: auto-approve shortly so the flow is demoable.
         MockTemplateReviewJob.set(wait: 8.seconds).perform_later(template.id)
       end
+    end
+
+    def renaming?(template, attrs)
+      (attrs.key?(:name) && attrs[:name].to_s != template.name) ||
+        (attrs.key?(:language) && attrs[:language].to_s != template.language)
+    end
+
+    def not_editable_reason(template)
+      return "This template has been blocked by the platform." if template.blocked?
+      return "This template is with Meta's reviewers — wait for the verdict before editing it." if template.status == "pending"
+
+      "Approved templates are edited in WhatsApp Manager — Meta limits approved edits to one a day. Duplicate it here to build a new version instead."
+    end
+
+    def not_deletable_reason(template)
+      return "This template has been blocked by the platform." if template.blocked?
+      return "This template is with Meta's reviewers — wait for the verdict before deleting it." if template.status == "pending"
+
+      "Deleting an approved template locks its name at Meta for 30 days, so Sandesh doesn't do it. Remove it in WhatsApp Manager if you're sure."
     end
 
     def unique_name(base)
