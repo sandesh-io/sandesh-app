@@ -57,7 +57,7 @@ Rails.application.routes.draw do
         patch :opt_out
       end
     end
-    resources :message_templates, only: %i[index create] do
+    resources :message_templates, only: %i[index create destroy] do
       collection do
         get :library
         post :sync

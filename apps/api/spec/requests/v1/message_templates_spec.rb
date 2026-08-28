@@ -116,5 +116,111 @@ RSpec.describe "V1::MessageTemplates" do
       post "/v1/message_templates/#{t.id}/resubmit", params: { body: t.body }, headers: auth_headers(user), as: :json
       expect(response).to have_http_status(:unprocessable_entity)
     end
+
+    it "allows a paused template to be repaired — Meta permits unlimited paused edits" do
+      t = create(:message_template, workspace:, status: "paused", meta_template_id: "meta-7")
+      post "/v1/message_templates/#{t.id}/resubmit", params: { body: "Fixed copy. Reply STOP to opt out." },
+           headers: auth_headers(user), as: :json
+      expect(response).to have_http_status(:ok)
+      expect(t.reload.status).to eq("pending")
+    end
+
+    it "refuses a rename once Meta holds the template — the name is fixed up there" do
+      t = create(:message_template, workspace:, name: "old_name", status: "rejected", meta_template_id: "meta-7")
+      post "/v1/message_templates/#{t.id}/resubmit", params: { name: "new_name", body: t.body },
+           headers: auth_headers(user), as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to match(/fixes a template's name/)
+      expect(t.reload.name).to eq("old_name")
+    end
+
+    it "still allows a rename on a draft that never reached Meta" do
+      t = create(:message_template, workspace:, name: "old_name", status: "draft")
+      post "/v1/message_templates/#{t.id}/resubmit", params: { name: "new_name", body: t.body },
+           headers: auth_headers(user), as: :json
+      expect(response).to have_http_status(:ok)
+      expect(t.reload.name).to eq("new_name")
+    end
+
+    it "refuses to edit a template the operator has blocked" do
+      t = create(:message_template, workspace:, status: "rejected")
+      t.block!("policy violation")
+      post "/v1/message_templates/#{t.id}/resubmit", params: { body: t.body }, headers: auth_headers(user), as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to match(/blocked by the platform/)
+    end
+  end
+
+  describe "DELETE /v1/message_templates/:id" do
+    it "deletes a draft locally without calling Meta" do
+      t = create(:message_template, workspace:, status: "draft")
+
+      expect {
+        delete "/v1/message_templates/#{t.id}", headers: auth_headers(user)
+      }.to change(MessageTemplate, :count).by(-1)
+      expect(response).to have_http_status(:no_content)
+    end
+
+    it "releases the name at Meta before dropping a rejected template" do
+      workspace.update!(access_token: "tok", phone_number_id: "PN9", waba_id: "WABA9")
+      t = create(:message_template, workspace:, name: "spring_sale", status: "rejected", meta_template_id: "meta-5")
+      stub = stub_request(:delete, %r{graph\.facebook\.com/v25\.0/WABA9/message_templates})
+        .with(query: { hsm_id: "meta-5", name: "spring_sale" })
+        .to_return(status: 200, body: { success: true }.to_json)
+
+      delete "/v1/message_templates/#{t.id}", headers: auth_headers(user)
+
+      expect(response).to have_http_status(:no_content)
+      expect(stub).to have_been_requested
+      expect(MessageTemplate.exists?(t.id)).to be(false)
+    end
+
+    it "keeps the row when Meta refuses — a local-only delete would strand the name" do
+      workspace.update!(access_token: "tok", phone_number_id: "PN9", waba_id: "WABA9")
+      t = create(:message_template, workspace:, status: "rejected", meta_template_id: "meta-5")
+      stub_request(:delete, %r{graph\.facebook\.com}).with(query: hash_including({}))
+        .to_return(status: 400, body: { error: { message: "Template is in use" } }.to_json)
+
+      delete "/v1/message_templates/#{t.id}", headers: auth_headers(user)
+
+      expect(response).to have_http_status(:bad_gateway)
+      expect(response.parsed_body["error"]).to eq("Template is in use")
+      expect(MessageTemplate.exists?(t.id)).to be(true)
+    end
+
+    it "refuses an approved template — deleting one locks the name at Meta for 30 days" do
+      t = create(:message_template, workspace:, status: "approved")
+      delete "/v1/message_templates/#{t.id}", headers: auth_headers(user)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to match(/30 days/)
+    end
+
+    it "refuses a template a campaign still points at" do
+      t = create(:message_template, workspace:, status: "approved")
+      create(:campaign, workspace:, message_template: t)
+      t.update_column(:status, "rejected")
+
+      delete "/v1/message_templates/#{t.id}", headers: auth_headers(user)
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to match(/campaign/)
+      expect(MessageTemplate.exists?(t.id)).to be(true)
+    end
+
+    it "refuses a blocked template so the take-down can't be deleted away" do
+      t = create(:message_template, workspace:, status: "rejected")
+      t.block!("policy violation")
+      delete "/v1/message_templates/#{t.id}", headers: auth_headers(user)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(MessageTemplate.exists?(t.id)).to be(true)
+    end
+
+    it "is scoped to the caller's workspace" do
+      other = create(:message_template, status: "draft")
+      expect {
+        delete "/v1/message_templates/#{other.id}", headers: auth_headers(user)
+      }.not_to change(MessageTemplate, :count)
+      expect(response).to have_http_status(:not_found)
+    end
   end
 end
