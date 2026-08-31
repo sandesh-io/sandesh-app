@@ -145,27 +145,6 @@ function TemplateDetailInner({ id }: { id: string }) {
       )}
 
       <div className="grid items-start gap-6 lg:grid-cols-2">
-        {/* Preview — exactly what the customer sees */}
-        <Card>
-          <h2 className="mb-1 text-lg text-ink">Preview</h2>
-          <p className="mb-4 text-sm text-ink-secondary">
-            Rendered as the customer sees it{detail.sample_values.length > 0 ? ", with the tenant's sample values filled in" : ""}.
-          </p>
-          <PhonePreview
-            businessName={detail.workspace.name}
-            body={fillSamples(detail.body, detail.sample_values)}
-            category={detail.category}
-            headerType={headerType}
-            headerText={
-              headerType === "text" && detail.header_text
-                ? fillSamples(detail.header_text, detail.sample_values)
-                : detail.header_text
-            }
-            footerText={detail.footer_text}
-            buttons={detail.buttons}
-          />
-        </Card>
-
         <div className="grid gap-6">
           {/* Meta's verdict — read-only, we never edit it */}
           <Card>
@@ -232,6 +211,27 @@ function TemplateDetailInner({ id }: { id: string }) {
             </div>
           </Card>
         </div>
+
+        {/* Preview — exactly what the customer sees */}
+        <Card>
+          <h2 className="mb-1 text-lg text-ink">Preview</h2>
+          <p className="mb-4 text-sm text-ink-secondary">
+            Rendered as the customer sees it{detail.sample_values.length > 0 ? ", with the tenant's sample values filled in" : ""}.
+          </p>
+          <PhonePreview
+            businessName={detail.workspace.name}
+            body={fillSamples(detail.body, detail.sample_values)}
+            category={detail.category}
+            headerType={headerType}
+            headerText={
+              headerType === "text" && detail.header_text
+                ? fillSamples(detail.header_text, detail.sample_values)
+                : detail.header_text
+            }
+            footerText={detail.footer_text}
+            buttons={detail.buttons}
+          />
+        </Card>
       </div>
 
       {/* Block — requires a reason */}
