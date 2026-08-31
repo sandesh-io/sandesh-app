@@ -184,10 +184,20 @@ export default function NewCampaignPage() {
     setList(list.includes(tag) ? list.filter((t) => t !== tag) : [...list, tag]);
   }
 
+  // Slot 1 auto-fills the contact's name — but only when it IS a body slot. A
+  // template whose only variable is a link button's suffix has no such
+  // fallback, and an empty suffix ships a broken URL (see the API's
+  // MessageTemplate#url_variable_index_at).
+  const bodyVarCount = useMemo(() => {
+    const nums = template ? [...template.body.matchAll(/\{\{(\d+)\}\}/g)].map((m) => Number(m[1])) : [];
+    return nums.length ? Math.max(...nums) : 0;
+  }, [template]);
+  const optionalSlot = bodyVarCount > 0 ? 0 : -1;
+
   const canNext = [
     Boolean(name.trim() && templateId),                       // Template
     audienceCount > 0,                                        // Audience
-    !template || template.variables.slice(1).every((_, i) => values[i + 1]?.trim()), // Personalize
+    !template || template.variables.every((_, i) => i === optionalSlot || values[i]?.trim()), // Personalize
     scheduleMode === "now" || Boolean(scheduledAt),           // Schedule
     true,                                                     // Review
   ][step];
@@ -327,7 +337,15 @@ export default function NewCampaignPage() {
                 <fieldset className="space-y-4">
                   <legend className="text-sm font-semibold text-ink">Template variables</legend>
                   {template.variables.map((label, i) => (
-                    <Field key={i} label={`{{${i + 1}}} — ${label}`} hint={i === 0 ? "Leave blank to auto-fill each contact's name." : "Required — Meta rejects empty variables."}>
+                    <Field
+                      key={i}
+                      label={i >= bodyVarCount ? `Link ending — ${label}` : `{{${i + 1}}} — ${label}`}
+                      hint={i === optionalSlot
+                        ? "Leave blank to auto-fill each contact's name."
+                        : i >= bodyVarCount
+                          ? "Goes on the end of the button's link. Same value for everyone in this campaign — send from the inbox for a per-contact link."
+                          : "Required — Meta rejects empty variables."}
+                    >
                       <TextInput value={values[i] ?? ""} onChange={(e) => setValues((v) => v.map((x, j) => (j === i ? e.target.value : x)))} />
                     </Field>
                   ))}

@@ -125,6 +125,32 @@ RSpec.describe "V1::Conversations" do
       expect(message.status).to eq("sent")
     end
 
+    it "fills a dynamic link button's suffix per contact" do
+      template.update!(buttons: [ { "type" => "url", "text" => "Track order", "url" => "https://example.com/track/{{1}}" } ])
+      contact = create(:contact, workspace:)
+      convo = workspace.conversations.create!(contact:)
+
+      post "/v1/conversations/#{convo.id}/send_template",
+           params: { message_template_id: template.id, variable_values: [ "", "10%", "A-8891" ] },
+           headers: auth_headers(user)
+
+      expect(response).to have_http_status(:created)
+    end
+
+    it "refuses a blank link suffix rather than send a dead-end button" do
+      template.update!(buttons: [ { "type" => "url", "text" => "Track order", "url" => "https://example.com/track/{{1}}" } ])
+      contact = create(:contact, workspace:)
+      convo = workspace.conversations.create!(contact:)
+
+      post "/v1/conversations/#{convo.id}/send_template",
+           params: { message_template_id: template.id, variable_values: [ "", "10%" ] },
+           headers: auth_headers(user)
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to match(/Track order/)
+      expect(contact.messages.count).to eq(0)
+    end
+
     it "refuses a contact without consent" do
       contact = create(:contact, workspace:, opt_in_status: "unknown")
       convo = workspace.conversations.create!(contact:)

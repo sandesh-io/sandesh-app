@@ -29,6 +29,11 @@ const CATEGORY_INFO: Record<TemplateCategory, { rule: string; example: string }>
 
 const LIMITS = { body: 1024, footer: 60, header: 60, button: 25 };
 
+// WhatsApp allows a link button to end in ONE variable and nothing else: the
+// domain and path are fixed at approval, only the tail varies per send.
+const DYNAMIC_URL = /\{\{1\}\}$/;
+const isDynamicUrl = (b: TemplateButton) => b.type === "url" && DYNAMIC_URL.test((b.url ?? "").trim());
+
 interface Draft {
   name: string; language: string; category: TemplateCategory;
   header_type: HeaderType; header_text: string; footer_text: string;
@@ -297,16 +302,25 @@ function Builder({ draft, setDraft, editing, businessName, onClose, onSaved }: {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const varCount = useMemo(() => {
+  const bodyVarCount = useMemo(() => {
     const nums = [...draft.body.matchAll(/\{\{(\d+)\}\}/g)].map((m) => Number(m[1]));
     return nums.length ? Math.max(...nums) : 0;
   }, [draft.body]);
 
-  // keep variables + sample arrays sized to the body's placeholders
+  // A link button can end in one variable — WhatsApp locks the rest of the URL
+  // at approval. Inside the button that variable is always {{1}}, so the value
+  // it draws from is positional: link buttons take the slots after the body's,
+  // in button order (mirrors MessageTemplate#url_variable_index_at).
+  const linkButtons = useMemo(() => draft.buttons.filter(isDynamicUrl), [draft.buttons]);
+  const varCount = bodyVarCount + linkButtons.length;
+  const slotLabel = (i: number) =>
+    i >= bodyVarCount ? `${linkButtons[i - bodyVarCount]?.text || "Link"} suffix` : `Variable ${i + 1}`;
+
+  // keep variables + sample arrays sized to the body's placeholders + link suffixes
   useEffect(() => {
     setDraft({
       ...draft,
-      variables: Array.from({ length: varCount }, (_, i) => draft.variables[i] ?? `Variable ${i + 1}`),
+      variables: Array.from({ length: varCount }, (_, i) => draft.variables[i] ?? slotLabel(i)),
       sample_values: Array.from({ length: varCount }, (_, i) => draft.sample_values[i] ?? ""),
     });
   }, [varCount]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -320,6 +334,20 @@ function Builder({ draft, setDraft, editing, businessName, onClose, onSaved }: {
     && !/stop|unsubscribe|opt.?out/i.test(draft.footer_text)
     && !draft.buttons.some((b) => b.type === "quick_reply" && /stop|unsubscribe/i.test(b.text));
   const missingSamples = draft.sample_values.some((s) => !s.trim());
+  // Same rules the API enforces (MessageTemplate#url_button_variables_are_valid).
+  const urlErrors = draft.buttons.map((b) => {
+    if (b.type !== "url") return null;
+    const url = (b.url ?? "").trim();
+    if (!url) return null;
+    const found = [...url.matchAll(/\{\{(\d+)\}\}/g)].map((m) => m[1]);
+    if (found.length === 0) return null;
+    if (found.length > 1) return "A link can take only one variable.";
+    if (found[0] !== "1") return "The link variable is always {{1}} — WhatsApp numbers each button on its own.";
+    if (!DYNAMIC_URL.test(url)) return "{{1}} has to be the very end of the link — WhatsApp locks everything before it at approval.";
+    if (!/^https?:\/\/[^\s{}]+/.test(url.replace(DYNAMIC_URL, ""))) return "Add the fixed part of the link before {{1}} — e.g. https://shop.example.com/track/{{1}}";
+    return null;
+  });
+  const urlVarInvalid = urlErrors.some(Boolean);
   const overLimit = draft.body.length > LIMITS.body || draft.footer_text.length > LIMITS.footer || draft.header_text.length > LIMITS.header;
   // Meta writes every word of an authentication template and takes exactly one
   // thing from us: the passcode, as {{1}}. Without it the template is approved
@@ -329,7 +357,7 @@ function Builder({ draft, setDraft, editing, businessName, onClose, onSaved }: {
   // Media headers need the sample file uploaded through Meta's resumable upload
   // API, which Sandesh does not do yet — the API records the same refusal.
   const mediaHeader = ["image", "video", "document"].includes(draft.header_type);
-  const canSubmit = Boolean(draft.name.trim() && draft.body.trim()) && !missingSamples && !overLimit && !missingCodeSlot && !mediaHeader;
+  const canSubmit = Boolean(draft.name.trim() && draft.body.trim()) && !missingSamples && !overLimit && !missingCodeSlot && !mediaHeader && !urlVarInvalid;
 
   // Meta fixes a template's name and language when it first accepts it, so an
   // edit can change everything except those two. A draft that never reached
@@ -429,10 +457,10 @@ function Builder({ draft, setDraft, editing, businessName, onClose, onSaved }: {
             <p className="text-xs text-ink-muted">Use <code className="rounded bg-subtle px-1">{"{{1}}"}</code>, <code className="rounded bg-subtle px-1">{"{{2}}"}</code> for variables. WhatsApp formatting: <code className="rounded bg-subtle px-1">*bold*</code> <code className="rounded bg-subtle px-1">_italic_</code>.</p>
             {varCount > 0 && (
               <div className="rounded-2xl border border-line">
-                <p className="border-b border-line px-3 py-2 text-xs font-semibold text-ink">Sample values <span className="font-normal text-ink-muted">— Meta requires an example for each variable</span></p>
+                <p className="border-b border-line px-3 py-2 text-xs font-semibold text-ink">Sample values <span className="font-normal text-ink-muted">— Meta requires an example for each variable, link endings included</span></p>
                 {Array.from({ length: varCount }, (_, i) => (
                   <div key={i} className="flex items-center gap-3 px-3 py-2">
-                    <span className="w-10 shrink-0 font-mono text-xs text-accent-strong">{`{{${i + 1}}}`}</span>
+                    <span className="w-10 shrink-0 font-mono text-xs text-accent-strong">{i >= bodyVarCount ? "link" : `{{${i + 1}}}`}</span>
                     <TextInput value={draft.variables[i] ?? ""} onChange={(e) => set("variables", draft.variables.map((x, j) => (j === i ? e.target.value : x)))} placeholder={`Label ${i + 1}`} className="max-w-[140px]" aria-label={`Variable ${i + 1} label`} />
                     <TextInput value={draft.sample_values[i] ?? ""} onChange={(e) => set("sample_values", draft.sample_values.map((x, j) => (j === i ? e.target.value : x)))} placeholder="Sample value" aria-label={`Variable ${i + 1} sample`} />
                   </div>
@@ -462,15 +490,34 @@ function Builder({ draft, setDraft, editing, businessName, onClose, onSaved }: {
               <div key={i} className="flex flex-wrap items-center gap-2 rounded-2xl bg-subtle px-3 py-2">
                 <Badge variant="default">{b.type === "quick_reply" ? "Reply" : b.type === "url" ? "Link" : "Call"}</Badge>
                 <TextInput value={b.text} onChange={(e) => set("buttons", draft.buttons.map((x, j) => (j === i ? { ...x, text: e.target.value } : x)))} placeholder="Label" className="max-w-[140px]" aria-label={`Button ${i + 1} label`} />
-                {b.type === "url" && <TextInput value={b.url ?? ""} onChange={(e) => set("buttons", draft.buttons.map((x, j) => (j === i ? { ...x, url: e.target.value } : x)))} placeholder="https://…" className="flex-1" aria-label="URL" />}
+                {b.type === "url" && (
+                  <>
+                    <TextInput value={b.url ?? ""} onChange={(e) => set("buttons", draft.buttons.map((x, j) => (j === i ? { ...x, url: e.target.value } : x)))} placeholder="https://…" className="flex-1" aria-label="URL" />
+                    <button
+                      type="button"
+                      aria-pressed={isDynamicUrl(b)}
+                      onClick={() => set("buttons", draft.buttons.map((x, j) => {
+                        if (j !== i) return x;
+                        const url = (x.url ?? "").trim();
+                        return { ...x, url: DYNAMIC_URL.test(url) ? url.replace(DYNAMIC_URL, "") : `${url}{{1}}` };
+                      }))}
+                      className={`readout shrink-0 rounded-full border px-2 py-1 ${isDynamicUrl(b) ? "border-accent bg-accent-soft text-accent-strong" : "border-line text-ink-muted hover:text-ink"}`}
+                    >
+                      {"{{1}}"} ending
+                    </button>
+                  </>
+                )}
                 {b.type === "phone" && <TextInput value={b.phone ?? ""} onChange={(e) => set("buttons", draft.buttons.map((x, j) => (j === i ? { ...x, phone: e.target.value } : x)))} placeholder="+61…" className="flex-1" aria-label="Phone" />}
                 <button onClick={() => set("buttons", draft.buttons.filter((_, j) => j !== i))} className="readout rounded-full px-2 text-ink-muted hover:text-danger" aria-label={`Remove button ${i + 1}`}>Remove</button>
+                {urlErrors[i]
+                  ? <p role="alert" className="basis-full text-xs text-danger">{urlErrors[i]}</p>
+                  : isDynamicUrl(b) && <p className="basis-full text-xs text-ink-muted">Everything before {"{{1}}"} is locked once WhatsApp approves this template — only the ending changes. Fill it per campaign, or per contact when you send from the inbox.</p>}
               </div>
             ))}
           </Card>
 
           {/* Guardrails */}
-          {(needsOptOut || missingSamples || missingCodeSlot || mediaHeader || isAuth) && (
+          {(needsOptOut || missingSamples || missingCodeSlot || mediaHeader || isAuth || urlVarInvalid) && (
             <div className="rounded-2xl border border-warning/30 bg-warning-soft px-4 py-3">
               <p className="readout text-warning">Before you submit</p>
               <ul className="mt-1.5 space-y-1 text-sm text-ink-secondary">
@@ -478,6 +525,7 @@ function Builder({ draft, setDraft, editing, businessName, onClose, onSaved }: {
                 {missingSamples && <li>· Every variable needs a sample value — Meta rejects templates without examples</li>}
                 {missingCodeSlot && <li>· Authentication templates need the passcode as {"{{1}}"} in the body — e.g. “{"{{1}}"} is your verification code”</li>}
                 {isAuth && !missingCodeSlot && <li>· WhatsApp writes the wording of authentication templates itself — your header, footer and buttons aren’t sent, and recipients get a Copy code button</li>}
+                {urlVarInvalid && <li>· A link button’s variable has to be a single {"{{1}}"} at the very end of the URL — WhatsApp fixes the rest of the link at approval</li>}
                 {mediaHeader && <li>· Image, video and document headers have to be created in WhatsApp Manager, then pulled in with “Sync from Meta” — the sample file can’t be uploaded from here yet</li>}
               </ul>
             </div>

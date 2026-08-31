@@ -401,6 +401,14 @@ function ChatPane({ thread, templates, canned, me, ownView, showLine, onAction, 
   const [values, setValues] = useState<string[]>([]);
   const template = approved.find((t) => String(t.id) === templateId) ?? null;
   useEffect(() => { if (template) setValues(template.variables.map(() => "")); }, [templateId]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Slot 1 auto-fills the contact's name, so the composer hides it — but only
+  // when it is a BODY slot. A link button's suffix takes the slots after the
+  // body's and has no such fallback, so it always needs an input.
+  const bodyVarCount = useMemo(() => {
+    const nums = template ? [...template.body.matchAll(/\{\{(\d+)\}\}/g)].map((m) => Number(m[1])) : [];
+    return nums.length ? Math.max(...nums) : 0;
+  }, [template]);
+  const hiddenSlot = bodyVarCount > 0 ? 0 : -1;
 
   useEffect(() => { bottomRef.current?.scrollIntoView({ block: "end" }); }, [messages.length]);
 
@@ -618,10 +626,16 @@ function ChatPane({ thread, templates, canned, me, ownView, showLine, onAction, 
             </Select>
             <Button type="submit" variant={wl.open ? "secondary" : "primary"} loading={sending} disabled={!template} className="shrink-0">Send template</Button>
           </div>
-          {template && template.variables.length > 1 && (
+          {template && template.variables.some((_, i) => i !== hiddenSlot) && (
             <div className="grid gap-2 sm:grid-cols-2">
-              {template.variables.map((label, i) => i === 0 ? null : (
-                <TextInput key={i} value={values[i] ?? ""} onChange={(e) => setValues((v) => v.map((x, j) => (j === i ? e.target.value : x)))} placeholder={label} aria-label={label} />
+              {template.variables.map((label, i) => i === hiddenSlot ? null : (
+                <TextInput
+                  key={i}
+                  value={values[i] ?? ""}
+                  onChange={(e) => setValues((v) => v.map((x, j) => (j === i ? e.target.value : x)))}
+                  placeholder={i >= bodyVarCount ? `${label} — goes on the end of the button's link` : label}
+                  aria-label={label}
+                />
               ))}
             </div>
           )}

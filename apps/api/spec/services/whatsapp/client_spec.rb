@@ -170,12 +170,15 @@ RSpec.describe Whatsapp::Client do
       expect(result.retryable?).to be(true)
     end
 
+    # A link button's variable is always {{1}} inside the button — Meta numbers
+    # each component from 1 on its own — so the value cannot be read off the
+    # placeholder. It comes from the slot after the body's two: values[2].
     it "sends header and dynamic URL-button parameters, not just the body's" do
       template.update!(
         header_type: "text", header_text: "Deal for {{1}}",
         buttons: [
           { "type" => "quick_reply", "text" => "Stop" },
-          { "type" => "url", "text" => "Track", "url" => "https://example.com/offer/{{2}}" }
+          { "type" => "url", "text" => "Track", "url" => "https://example.com/offer/{{1}}" }
         ]
       )
 
@@ -184,13 +187,47 @@ RSpec.describe Whatsapp::Client do
           components = JSON.parse(req.body).dig("template", "components")
           header = components.find { |c| c["type"] == "header" }
           button = components.find { |c| c["type"] == "button" }
+          body = components.find { |c| c["type"] == "body" }
           header&.dig("parameters", 0, "text") == "Asha" &&
+            body["parameters"].length == 2 &&
             button&.dig("sub_type") == "url" && button["index"] == "1" &&
-            button.dig("parameters", 0, "text") == "20%"
+            button.dig("parameters", 0, "text") == "spring-4821"
         }
         .to_return(status: 200, body: { messages: [ { id: "wamid.real.3" } ] }.to_json)
 
+      described_class.for(workspace.default_phone_number).send_template(contact:, template:, values: [ "", "20%", "spring-4821" ])
+      expect(stub).to have_been_requested
+    end
+
+    it "sends no button parameters for a static link" do
+      template.update!(buttons: [ { "type" => "url", "text" => "Shop", "url" => "https://example.com/sale" } ])
+
+      stub = stub_request(:post, "https://graph.facebook.com/v25.0/555001/messages")
+        .with { |req| JSON.parse(req.body).dig("template", "components").none? { |c| c["type"] == "button" } }
+        .to_return(status: 200, body: { messages: [ { id: "wamid.real.4" } ] }.to_json)
+
       described_class.for(workspace.default_phone_number).send_template(contact:, template:, values: [ "", "20%" ])
+      expect(stub).to have_been_requested
+    end
+
+    # The body's {{1}} falls back to the contact's name when left blank. A link
+    # suffix must not: appending a customer's name to a tracking URL is a
+    # broken link, not a personalised one.
+    it "never falls back to the contact name for a link suffix" do
+      template.update!(
+        body: "Your order has shipped. Reply STOP to opt out.",
+        buttons: [ { "type" => "url", "text" => "Track", "url" => "https://example.com/track/{{1}}" } ]
+      )
+
+      stub = stub_request(:post, "https://graph.facebook.com/v25.0/555001/messages")
+        .with { |req|
+          components = JSON.parse(req.body).dig("template", "components")
+          components.none? { |c| c["type"] == "body" } &&
+            components.find { |c| c["type"] == "button" }.dig("parameters", 0, "text") == ""
+        }
+        .to_return(status: 200, body: { messages: [ { id: "wamid.real.5" } ] }.to_json)
+
+      described_class.for(workspace.default_phone_number).send_template(contact:, template:, values: [])
       expect(stub).to have_been_requested
     end
   end

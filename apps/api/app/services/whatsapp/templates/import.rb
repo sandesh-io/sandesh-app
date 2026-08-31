@@ -118,7 +118,7 @@ module Whatsapp
 
         # Placeholder labels for the campaign builder when Meta is the source.
         if template.variables.blank? && template.variable_count.positive?
-          template.variables = Array.new(template.variable_count) { |i| "Variable #{i + 1}" }
+          template.variables = template.default_variable_labels
         end
       end
     end

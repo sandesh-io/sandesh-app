@@ -113,7 +113,7 @@ module Whatsapp
         components << { type: "header", parameters: header_parameters(template, values, contact) }
       end
 
-      if template.variable_count.positive?
+      if template.body_variable_count.positive?
         components << { type: "body", parameters: body_parameters(template, values, contact) }
       end
 
@@ -136,7 +136,7 @@ module Whatsapp
     end
 
     def body_parameters(template, values, contact)
-      Array.new(template.variable_count) { |i| { type: "text", text: value_for(i, values, contact) } }
+      Array.new(template.body_variable_count) { |i| { type: "text", text: value_for(i, values, contact) } }
     end
 
     def header_parameters(template, values, contact)
@@ -145,16 +145,22 @@ module Whatsapp
       end
     end
 
-    # Only URL buttons with a {{n}} placeholder take parameters; static buttons
-    # are fully defined by the approved template.
+    # Only URL buttons ending in {{1}} take parameters; static buttons are fully
+    # defined by the approved template. The value comes from the slot
+    # MessageTemplate assigns the button (after the body's), not from the digit
+    # in the URL — inside a button Meta always numbers the variable {{1}}, so the
+    # placeholder says nothing about which campaign value belongs there.
+    #
+    # No contact-name fallback here, unlike the body: an empty slot must stay
+    # empty rather than quietly append a customer's name to a tracking URL.
     def button_parameters(template, values, contact)
-      Array(template.buttons).each_with_index.filter_map do |button, index|
-        next unless button["type"] == "url" && button["url"].to_s.match?(/\{\{\d\}\}/)
+      Array(template.buttons).each_with_index.filter_map do |_button, index|
+        slot = template.url_variable_index_at(index)
+        next unless slot
 
-        placeholder = button["url"][/\{\{(\d+)\}\}/, 1].to_i
         {
           type: "button", sub_type: "url", index: index.to_s,
-          parameters: [ { type: "text", text: value_for(placeholder - 1, values, contact) } ]
+          parameters: [ { type: "text", text: values[slot - 1].to_s } ]
         }
       end
     end
