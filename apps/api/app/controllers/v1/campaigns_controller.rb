@@ -238,11 +238,20 @@ module V1
       params.permit(:name, :audience_tag, variable_values: [], audience_tags: [], exclude_tags: [])
     end
 
-    # {{1}} may be blank (auto-fills the contact's name); the rest must be present.
+    # The BODY's {{1}} may be blank (auto-fills the contact's name); everything
+    # else must be present. A link-suffix slot is never optional even when it
+    # lands at position 1 (a template whose only variable is the URL tail):
+    # there is no name fallback for it, and an empty suffix ships a broken URL.
     def missing_variables(campaign)
-      count = campaign.message_template&.variable_count.to_i
+      template = campaign.message_template
+      return [] if template.blank?
+
       values = Array(campaign.variable_values).map(&:to_s)
-      (1...count).select { |i| values[i].to_s.strip.empty? }.map { |i| "{{#{i + 1}}}" }
+      optional = template.body_variable_count.positive? ? 0 : nil
+
+      (0...template.variable_count).reject { |i| i == optional }
+                                   .select { |i| values[i].to_s.strip.empty? }
+                                   .map { |i| template.variables[i].presence || "{{#{i + 1}}}" }
     end
 
     def parse_time(raw)

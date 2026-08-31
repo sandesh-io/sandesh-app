@@ -63,33 +63,49 @@ module Whatsapp
         end
 
         body = { type: "BODY", text: template.body }
-        if template.variable_count.positive?
+        if template.body_variable_count.positive?
           body[:example] = { body_text: [ body_samples(template) ] }
         end
         components << body
 
         components << { type: "FOOTER", text: template.footer_text } if template.footer_text.present?
 
-        buttons = Array(template.buttons).map { |b| button_for(b) }
+        buttons = Array(template.buttons).each_with_index.map { |b, i| button_for(b, template, i) }
         components << { type: "BUTTONS", buttons: } if buttons.any?
 
         components
       end
 
-      # Meta wants one example value per {{n}}. Prefer the stored sample values,
-      # fall back to the variable labels, then a generic placeholder.
+      # Meta wants one example value per {{n}} IN THE BODY. The link-suffix slots
+      # that sit after them belong to the button component and are examplified
+      # there — sending them here makes the counts disagree and Meta 400s.
       def self.body_samples(template)
-        Array.new(template.variable_count) do |i|
+        Array.new(template.body_variable_count) do |i|
           template.sample_values[i].presence || template.variables[i].presence || "Sample #{i + 1}"
         end
       end
 
-      def self.button_for(button)
+      # A URL button whose link ends in {{1}} must ship its own `example`: one
+      # fully-formed URL with the suffix filled in. Without it Meta rejects the
+      # submission before a human reviewer ever sees the template.
+      def self.button_for(button, template = nil, position = nil)
         case button["type"]
-        when "url" then { type: "URL", text: button["text"], url: button["url"] }
+        when "url"
+          payload = { type: "URL", text: button["text"], url: button["url"] }
+          slot = template && position && template.url_variable_index_at(position)
+          payload[:example] = [ button["url"].to_s.sub("{{1}}", url_sample(template, slot)) ] if slot
+          payload
         when "phone" then { type: "PHONE_NUMBER", text: button["text"], phone_number: button["phone"] }
         else { type: "QUICK_REPLY", text: button["text"] }
         end
+      end
+
+      # The example has to stay a usable URL, so the variable label ("Track order
+      # suffix") is no fallback here the way it is for body text — spaces would
+      # make the example itself invalid.
+      def self.url_sample(template, slot)
+        sample = template.sample_values[slot - 1].to_s.strip.gsub(/\s+/, "")
+        sample.presence || "sample"
       end
     end
   end

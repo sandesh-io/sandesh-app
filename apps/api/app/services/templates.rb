@@ -7,9 +7,12 @@ module Templates
       key: "order_confirmation", title: "Order confirmation", use_case: "E-commerce", category: "UTILITY",
       header_type: "text", header_text: "Order confirmed 🎉", footer_text: "Thank you for shopping with us",
       body: "Hi {{1}}, your order {{2}} is confirmed and will be delivered by {{3}}. We'll notify you when it ships.",
-      variables: [ "Customer name", "Order number", "Delivery date" ],
-      sample_values: [ "Priya", "#4821", "Fri 19 Jul" ],
-      buttons: [ { "type" => "url", "text" => "Track order", "url" => "https://example.com/track" } ]
+      # The Track order link ends in {{1}}: WhatsApp locks the domain and path at
+      # approval and lets only the tail vary, so the campaign (or a 1:1 send)
+      # supplies the reference and the button resolves per recipient.
+      variables: [ "Customer name", "Order number", "Delivery date", "Track order suffix" ],
+      sample_values: [ "Priya", "#4821", "Fri 19 Jul", "4821" ],
+      buttons: [ { "type" => "url", "text" => "Track order", "url" => "https://example.com/track/{{1}}" } ]
     },
     {
       key: "delivery_update", title: "Out for delivery", use_case: "Logistics", category: "UTILITY",

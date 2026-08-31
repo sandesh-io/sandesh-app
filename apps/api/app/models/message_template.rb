@@ -28,6 +28,7 @@ class MessageTemplate < ApplicationRecord
   validate :marketing_body_includes_opt_out, if: :authoring_copy?
   validate :authentication_body_has_code_slot, if: :authoring_copy?
   validate :buttons_are_valid
+  validate :url_button_variables_are_valid, if: :authoring_copy?
   # Mirrors the DB CHECK: a platform takedown always carries its reason.
   validates :blocked_reason, presence: true, if: -> { blocked_at.present? }
 
@@ -98,8 +99,64 @@ class MessageTemplate < ApplicationRecord
     category == "MARKETING" && !opt_out_present?
   end
 
+  # Meta lets a URL button end in ONE variable and nothing else: the scheme,
+  # domain and path are locked at approval and only the tail varies
+  # (https://shop.example.com/track/{{1}}). Inside a button that variable is
+  # always {{1}} — Meta numbers every component from 1 on its own — so the
+  # placeholder cannot say which campaign value feeds it.
+  #
+  # The convention here: dynamic URL buttons take the value slots AFTER the
+  # body's, in button order. Body {{1}} {{2}} plus one dynamic link button means
+  # the link suffix is slot 3, and a campaign's variable_values[2] fills it.
+  DYNAMIC_URL_SUFFIX = /\{\{1\}\}\z/
+
+  # Placeholders in the BODY only. Meta counts a component's examples against
+  # that component's own placeholders, so the BODY example block must never be
+  # sized by the whole-template variable_count.
+  def body_variable_count
+    body.to_s.scan(/\{\{(\d+)\}\}/).flatten.map(&:to_i).max.to_i
+  end
+
+  def dynamic_url_button?(button)
+    button.is_a?(Hash) && button["type"] == "url" && button["url"].to_s.strip.match?(DYNAMIC_URL_SUFFIX)
+  end
+
+  # 1-based value slot feeding the button at `position` in `buttons`, or nil if
+  # that button takes no variable. Position rather than the button itself so two
+  # identical buttons still resolve to different slots.
+  def url_variable_index_at(position)
+    list = Array(buttons)
+    return nil unless dynamic_url_button?(list[position])
+
+    body_variable_count + list.first(position).count { |b| dynamic_url_button?(b) } + 1
+  end
+
   def variable_count
-    body.scan(/\{\{(\d+)\}\}/).flatten.map(&:to_i).max.to_i
+    body_variable_count + Array(buttons).count { |b| dynamic_url_button?(b) }
+  end
+
+  # Labels for the campaign builder when nobody supplied any — used by the
+  # create endpoint and by Templates::Import, so a link suffix reads as one
+  # rather than as an anonymous "Variable 4".
+  def default_variable_labels
+    link_slots = Array(buttons).each_with_index.filter_map do |b, i|
+      slot = url_variable_index_at(i)
+      [ slot, "#{b['text'].presence || 'Link'} suffix" ] if slot
+    end.to_h
+
+    Array.new(variable_count) { |i| link_slots[i + 1] || "Variable #{i + 1}" }
+  end
+
+  # Link-suffix slots `values` leaves empty, named by their button labels. A
+  # blank one has no contact-name fallback the way the body's {{1}} does: it
+  # ships a button whose URL dead-ends at the fixed part of the link.
+  def blank_link_suffixes(values)
+    Array(buttons).each_with_index.filter_map do |b, i|
+      slot = url_variable_index_at(i)
+      next unless slot && values[slot - 1].to_s.strip.empty?
+
+      b["text"].presence || "link"
+    end
   end
 
   # Substitute {{n}} placeholders; blank {{1}} falls back to the contact's name.
@@ -154,6 +211,31 @@ class MessageTemplate < ApplicationRecord
       errors.add(:buttons, "button #{i + 1} needs a label ≤ #{BUTTON_TEXT_MAX} chars") if b["text"].to_s.strip.empty? || b["text"].to_s.length > BUTTON_TEXT_MAX
       errors.add(:buttons, "button #{i + 1} (URL) needs a link") if type == "url" && b["url"].to_s.strip.empty?
       errors.add(:buttons, "button #{i + 1} (Call) needs a phone number") if type == "phone" && b["phone"].to_s.strip.empty?
+    end
+  end
+
+  # Authoring-only, like the copy validations above: a template Meta hands back
+  # through Import or a webhook verdict must still be writable even if its URL
+  # is shaped in a way we would refuse to author.
+  def url_button_variables_are_valid
+    Array(buttons).each_with_index do |b, i|
+      next unless b.is_a?(Hash) && b["type"] == "url"
+
+      url = b["url"].to_s.strip
+      next if url.empty?
+
+      placeholders = url.scan(/\{\{(\d+)\}\}/).flatten
+      next if placeholders.empty?
+
+      if placeholders.size > 1
+        errors.add(:buttons, "button #{i + 1} (URL): a link can take only one variable")
+      elsif placeholders.first != "1"
+        errors.add(:buttons, "button #{i + 1} (URL): the link variable is always {{1}} — WhatsApp numbers each button on its own")
+      elsif !url.match?(DYNAMIC_URL_SUFFIX)
+        errors.add(:buttons, "button #{i + 1} (URL): {{1}} has to be the very end of the link — WhatsApp locks everything before it at approval")
+      elsif !url.delete_suffix("{{1}}").match?(%r{\Ahttps?://[^\s{}]+})
+        errors.add(:buttons, "button #{i + 1} (URL) needs the fixed part of the link before {{1}} — e.g. https://shop.example.com/track/{{1}}")
+      end
     end
   end
 end

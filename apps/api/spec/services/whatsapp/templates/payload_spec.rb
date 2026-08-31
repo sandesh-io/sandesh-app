@@ -48,6 +48,66 @@ RSpec.describe Whatsapp::Templates::Payload do
     expect(body).not_to have_key(:example)
   end
 
+  # Meta rejects a template whose URL button carries a variable but no example,
+  # before a human reviewer ever sees it. The example has to be a whole URL with
+  # the suffix filled in, not the bare suffix.
+  describe "dynamic URL buttons" do
+    it "ships an example URL built from the link's sample value" do
+      template = create(:message_template, workspace:,
+        sample_values: [ "Asha", "20%", "4821" ],
+        variables: [ "Customer name", "Discount", "Track order suffix" ],
+        buttons: [ { "type" => "url", "text" => "Track order", "url" => "https://example.com/track/{{1}}" } ])
+
+      buttons = described_class.build(template)[:components].find { |c| c[:type] == "BUTTONS" }[:buttons]
+      expect(buttons).to eq([
+        { type: "URL", text: "Track order", url: "https://example.com/track/{{1}}",
+          example: [ "https://example.com/track/4821" ] }
+      ])
+    end
+
+    # The link slot sits after the body's in the same values array. Sizing the
+    # BODY example by variable_count would send three examples for two body
+    # placeholders and Meta 400s the submission.
+    it "sizes the body example by the body's own placeholders" do
+      template = create(:message_template, workspace:,
+        sample_values: [ "Asha", "20%", "4821" ],
+        buttons: [ { "type" => "url", "text" => "Track", "url" => "https://example.com/track/{{1}}" } ])
+
+      body = described_class.build(template)[:components].find { |c| c[:type] == "BODY" }
+      expect(body[:example]).to eq(body_text: [ [ "Asha", "20%" ] ])
+    end
+
+    it "omits the body component's example when only the link takes a variable" do
+      template = create(:message_template, workspace:, body: "Your order shipped. Reply STOP to opt out.",
+        sample_values: [ "4821" ],
+        buttons: [ { "type" => "url", "text" => "Track", "url" => "https://example.com/track/{{1}}" } ])
+
+      components = described_class.build(template)[:components]
+      expect(components.find { |c| c[:type] == "BODY" }).not_to have_key(:example)
+      expect(components.find { |c| c[:type] == "BUTTONS" }[:buttons].first[:example])
+        .to eq([ "https://example.com/track/4821" ])
+    end
+
+    # A label like "Track order suffix" is a fine body example and a broken URL,
+    # so the link example falls back to a neutral token instead.
+    it "falls back to a placeholder suffix rather than the variable label" do
+      template = create(:message_template, workspace:, sample_values: [ "Asha", "20%" ],
+        variables: [ "Customer name", "Discount", "Track order suffix" ],
+        buttons: [ { "type" => "url", "text" => "Track", "url" => "https://example.com/track/{{1}}" } ])
+
+      buttons = described_class.build(template)[:components].find { |c| c[:type] == "BUTTONS" }[:buttons]
+      expect(buttons.first[:example]).to eq([ "https://example.com/track/sample" ])
+    end
+
+    it "leaves a static link without an example" do
+      template = create(:message_template, workspace:,
+        buttons: [ { "type" => "url", "text" => "Shop", "url" => "https://example.com/sale" } ])
+
+      buttons = described_class.build(template)[:components].find { |c| c[:type] == "BUTTONS" }[:buttons]
+      expect(buttons.first).not_to have_key(:example)
+    end
+  end
+
   # Meta refuses custom text anywhere in an AUTHENTICATION template and writes
   # the copy itself. Before this the generic builder sent the local body as a
   # BODY text component and Meta 400'd the submission — the template could
