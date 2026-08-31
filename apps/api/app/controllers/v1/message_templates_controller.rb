@@ -13,9 +13,10 @@ module V1
 
     def create
       template = current_workspace.message_templates.new(template_params.merge(status: "pending"))
-      # Derive placeholder labels from the body when the client doesn't send any.
+      # Derive placeholder labels from the body and link buttons when the client
+      # doesn't send any.
       if template.variables.blank? && template.variable_count.positive?
-        template.variables = Array.new(template.variable_count) { |i| "Variable #{i + 1}" }
+        template.variables = template.default_variable_labels
       end
       template.save!
       submit_for_review(template)

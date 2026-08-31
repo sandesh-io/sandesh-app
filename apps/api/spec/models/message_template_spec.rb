@@ -90,4 +90,86 @@ RSpec.describe MessageTemplate do
       expect { template.update!(status: "paused", rejected_reason: "Meta paused it") }.not_to raise_error
     end
   end
+
+  # WhatsApp locks a link button's domain and path at approval and lets only the
+  # tail vary, always written {{1}} inside the button. The value that fills it is
+  # therefore positional: link suffixes take the slots after the body's.
+  describe "dynamic URL buttons" do
+    let(:link) { { "type" => "url", "text" => "Track order", "url" => "https://example.com/track/{{1}}" } }
+
+    it "counts a link suffix as a variable after the body's" do
+      template = build(:message_template, buttons: [ link ])
+
+      expect(template.body_variable_count).to eq(2)
+      expect(template.variable_count).to eq(3)
+      expect(template.url_variable_index_at(0)).to eq(3)
+    end
+
+    it "gives each link button its own slot, in button order" do
+      template = build(:message_template, buttons: [
+        { "type" => "quick_reply", "text" => "Stop" },
+        link,
+        { "type" => "url", "text" => "Reorder", "url" => "https://example.com/reorder/{{1}}" }
+      ])
+
+      expect(template.url_variable_index_at(0)).to be_nil
+      expect(template.url_variable_index_at(1)).to eq(3)
+      expect(template.url_variable_index_at(2)).to eq(4)
+      expect(template.variable_count).to eq(4)
+    end
+
+    it "treats a static link as taking no variable" do
+      template = build(:message_template, buttons: [ { "type" => "url", "text" => "Shop", "url" => "https://example.com/sale" } ])
+
+      expect(template.url_variable_index_at(0)).to be_nil
+      expect(template.variable_count).to eq(2)
+    end
+
+    it "names the link slot in the default labels" do
+      template = build(:message_template, buttons: [ link ])
+
+      expect(template.default_variable_labels).to eq([ "Variable 1", "Variable 2", "Track order suffix" ])
+    end
+
+    it "accepts a link whose only variable is {{1}} at the very end" do
+      expect(build(:message_template, buttons: [ link ])).to be_valid
+    end
+
+    it "rejects a variable that is not the end of the link" do
+      template = build(:message_template, buttons: [ link.merge("url" => "https://example.com/track/{{1}}/status") ])
+
+      expect(template).not_to be_valid
+      expect(template.errors.full_messages.join).to match(/very end of the link/)
+    end
+
+    it "rejects a link numbered from the body instead of the button" do
+      template = build(:message_template, buttons: [ link.merge("url" => "https://example.com/track/{{3}}") ])
+
+      expect(template).not_to be_valid
+      expect(template.errors.full_messages.join).to match(/always \{\{1\}\}/)
+    end
+
+    it "rejects more than one variable in a link" do
+      template = build(:message_template, buttons: [ link.merge("url" => "https://example.com/{{1}}/track/{{1}}") ])
+
+      expect(template).not_to be_valid
+      expect(template.errors.full_messages.join).to match(/only one variable/)
+    end
+
+    it "rejects a link that is nothing but the variable" do
+      template = build(:message_template, buttons: [ link.merge("url" => "https://{{1}}") ])
+
+      expect(template).not_to be_valid
+      expect(template.errors.full_messages.join).to match(/fixed part of the link/)
+    end
+
+    # Same reasoning as the copy validations: a shape we would refuse to author
+    # must still be writable when Meta hands it back.
+    it "does not block a status update on a row Meta already holds" do
+      template = build(:message_template, buttons: [ link.merge("url" => "https://example.com/{{2}}") ])
+      template.save!(validate: false)
+
+      expect { template.update!(status: "paused", rejected_reason: "Meta paused it") }.not_to raise_error
+    end
+  end
 end

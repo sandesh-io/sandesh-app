@@ -109,6 +109,13 @@ module V1
       end
 
       values = Array(params[:variable_values]).map(&:to_s)
+      # This is the per-contact path for dynamic links — an order reference, a
+      # booking id. Sending it blank delivers a button that goes nowhere, so
+      # refuse here rather than let Meta accept a broken URL.
+      if (blank = template.blank_link_suffixes(values)).any?
+        return render json: { error: "Fill in the link ending for #{blank.to_sentence} before sending." }, status: :unprocessable_entity
+      end
+
       result = Whatsapp::Client.for(convo.phone_number).send_template(contact:, template:, values:)
       message = current_workspace.messages.create!(
         contact:, phone_number: convo.phone_number,
